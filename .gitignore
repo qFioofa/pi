@@ -1,0 +1,14 @@
+# Nix
+result
+result-*
+.direnv/
+
+# Node
+node_modules/
+
+# Backups
+*.backup.*
+
+# Secrets
+*.key
+.env
