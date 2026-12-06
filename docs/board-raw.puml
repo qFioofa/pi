@@ -1,0 +1,94 @@
+@startmindmap
+title Pi Config — Доска им. Ф.М. Достоевского\nисходная доска + слой агентных best practices
+skinparam defaultFontName "DejaVu Sans"
+skinparam backgroundColor #151515
+skinparam defaultFontColor #E6E6E6
+skinparam NodeBackgroundColor #303030
+skinparam NodeFontColor #E6E6E6
+skinparam NodeBorderColor #7EAB8E
+skinparam ArrowColor #7EAB8E
+skinparam LineColor #7EAB8E
+skinparam shadowing false
+skinparam wrapWidth 240
+
+* Pi Config
+left side
+** Наблюдаемость и состояние
+*** Текущее состояние
+*** Замер по времени
+*** Другая статистика с моделями
+*** Токены
+*** CPU
+*** Сколько потрачено на модель
+*** Состояние MCP
+*** life компоненты
+*** Статус-бар
+*** Подробная информация
+*** Саммаризация результатов
+*** Общая картина
+*** Отдельное окно
+*** Global/local
+*** Визуально: конфиг vs проект
+*** Tree
+*** Graph
+
+** Оркестрация и контроль
+*** 1. Уточнения
+*** Постановка плана
+*** 2. Сверка As-Is
+*** 2. Сверка критериев To-Be
+*** 3. Соотношение изменений и рисков
+*** 4. Выполнение
+*** Оркестратор агентов
+*** subagents
+*** Можно ли разделить на subagents?
+*** Атомное выполнение задачи
+*** Переход по графу строго в направлении
+*** Строгий переход между точками
+*** Graph-flow
+*** Переходы контрольных точек
+*** Двигаемся к след. контрольной точке
+*** Без зацикливания
+*** Участки проекта
+
+right side
+** Экономия и переиспользование
+*** Задачи выполняются максимально просто и лениво
+*** Максимальное переиспользование уже имеющегося
+*** Максимальная экономия
+*** На каждом шаге 20% усилий → 80% результата
+*** Ресурсы находятся близко
+*** tools
+
+** Вопросы и выбор
+*** Задавать вопросы
+*** Четкий выбор вариантов ответа (однозначный)
+*** Открытый вопрос с фокусом на X
+*** Максимально обширные варианты ответов
+*** Разносторонний вариант ответов
+*** Отличия вариантов строго по критериям
+
+** Знания и grounding
+*** Доступ к актуальной документации
+*** Доступ в интернет
+*** Источники как при самостоятельном поиске в Google
+*** Можно сослаться на внутренний шаг
+
+** Формат и полнота
+*** Полный набор фич
+*** Другие категории
+*** Оформление в таблички
+*** Оформление в PlantUML
+
+** Best practices (агентные LLM)
+*** Context budget + progressive disclosure
+*** Plan → Act → Verify + acceptance gates
+*** Контракты subagents: вход/выход/лимиты
+*** DAG + идемпотентные чекпоинты
+*** Loop guard: rounds / budget / timeout
+*** Structured elicitation: спрашивать только при material ambiguity
+*** Grounding: citations + freshness
+*** Observability: tokens / cost / latency / tool calls / MCP health
+*** Safety: trust / least privilege / secret scan
+*** Reproducibility: pinned versions + config in git + evals
+@endmindmap

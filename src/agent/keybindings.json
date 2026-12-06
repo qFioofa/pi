@@ -1,0 +1,12 @@
+{
+  "$schema": "https://pi.dev/schemas/keybindings.schema.json",
+  "app.session.tree": "alt+e",
+  "app.session.new": "alt+shift+n",
+  "app.session.fork": "alt+shift+b",
+  "app.session.resume": "alt+shift+r",
+  "app.session.rename": "alt+shift+e",
+  "app.model.select": "alt+m",
+  "app.thinking.toggle": "alt+t",
+  "app.tools.expand": "alt+o",
+  "app.message.copy": "alt+shift+y"
+}

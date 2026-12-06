@@ -34,11 +34,20 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    home.packages = lib.optional (cfg.package != null) cfg.package;
+    home.packages = lib.optional (cfg.package != null) cfg.package ++ [ pkgs.plantuml ];
 
     home.file.".pi/agent/AGENTS.md".source = self + "/src/agent/AGENTS.md";
     home.file.".pi/agent/settings.json".source = self + "/src/agent/settings.json";
+    home.file.".pi/agent/models.json".source = self + "/src/agent/models.json";
+    home.file.".pi/agent/mcp.json".source = self + "/src/agent/mcp.json";
+    home.file.".pi/agent/keybindings.json".source = self + "/src/agent/keybindings.json";
     home.file.".pi/agent/themes/yugen-ash.json".source =
       self + "/src/agent/themes/yugen-ash.json";
+
+    home.file.".pi/agent/extensions/_shared".source = self + "/src/agent/extensions/_shared";
+    home.file.".pi/agent/extensions/pi-board".source = self + "/src/agent/extensions/pi-board";
+    home.file.".pi/agent/extensions/pi-trim".source = self + "/src/agent/extensions/pi-trim";
+    home.file.".pi/agent/skills".source = self + "/src/agent/skills";
+    home.file.".pi/agent/prompts".source = self + "/src/agent/prompts";
   };
 }

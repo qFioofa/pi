@@ -1,0 +1,11 @@
+{
+  "$schema": "https://pi.dev/schemas/mcp.schema.json",
+  "mcpServers": {
+    "context7": {
+      "url": "https://mcp.context7.com/mcp",
+      "description": "Current library documentation and code examples",
+      "exposure": "deferred",
+      "timeout": 30
+    }
+  }
+}

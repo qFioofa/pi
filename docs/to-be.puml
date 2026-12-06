@@ -1,0 +1,78 @@
+@startuml
+title Pi Config — To-Be архитектура
+left to right direction
+skinparam componentStyle rectangle
+skinparam defaultFontName "DejaVu Sans"
+skinparam backgroundColor #151515
+skinparam defaultFontColor #E6E6E6
+skinparam shadowing false
+skinparam componentBackgroundColor #303030
+skinparam componentBorderColor #7EAB8E
+skinparam packageBackgroundColor #1E1E1E
+skinparam packageBorderColor #FFBE89
+skinparam nodeBackgroundColor #1E1E1E
+skinparam nodeBorderColor #FFBE89
+skinparam cloudBackgroundColor #1E1E1E
+skinparam cloudBorderColor #F57A7A
+skinparam arrowColor #7EAB8E
+skinparam wrapWidth 220
+
+package "Repo — source of truth" as repo {
+  [src/agent/AGENTS.md] as agents
+  [src/agent/settings.json] as settings
+  [src/agent/models.json] as models
+  [src/agent/themes/yugen-ash.json] as theme
+  [docs/*.puml] as docs
+}
+
+node "Home Manager\nnix/hm-module.nix" as hm
+
+package "~/.pi/agent — runtime config" as runtime {
+  [AGENTS.md] as r_agents
+  [settings.json\npackages + resources] as r_settings
+  [extensions/pi-board] as board
+  [skills/plantuml] as skill
+}
+
+package "Pi core — built-in" as core {
+  [Agent loop\nplan / act / verify] as loop
+  [Built-in tools\nread/edit/bash/grep] as tools
+  [Sessions: tree / fork / clone] as sessions
+  [MCP client] as mcp
+  [Compaction + context] as compact
+}
+
+package "Pi packages — pinned" as pkgs {
+  [pi-dynamic-workflows\nDAG · checkpoints · budgets] as wf
+  [rpiv-ask-user-question\nstructured choices] as ask
+  [pi-web-access\nsearch / fetch] as web
+  [statusline + context-view\nusage · tokens · cost] as status
+  [pi-rewind\nfile checkpoints] as rewind
+}
+
+package "MCP servers" as mcps {
+  [Context7\ncurrent docs] as ctx7
+  [Postgres docs] as pg
+}
+
+cloud "OmniRoute\nhttp://localhost:20128/v1" as or
+actor "User" as user
+
+user --> loop
+repo --> hm : declarative files
+hm --> runtime : symlinks
+runtime --> core
+board --> status : status segments
+board --> core : /board + plantuml tool
+skill --> board : when to render
+core --> pkgs
+core --> mcp
+mcp --> ctx7
+mcp --> pg
+core --> or : OpenAI-compatible
+wf --> loop : subagents
+ask --> user : typed questions
+web --> core : grounding
+rewind --> sessions
+docs --> repo
+@enduml

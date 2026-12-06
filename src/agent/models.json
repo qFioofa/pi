@@ -1,0 +1,69 @@
+{
+  "$schema": "https://pi.dev/schemas/models.schema.json",
+  "providers": {
+    "omniroute": {
+      "name": "OmniRoute",
+      "baseUrl": "http://localhost:20128/v1",
+      "api": "openai-completions",
+      "apiKey": "not-needed",
+      "models": [
+        {
+          "id": "auto/best-coding",
+          "name": "OmniRoute Best Coding",
+          "reasoning": true,
+          "contextWindow": 1050000,
+          "maxTokens": 32768
+        },
+        {
+          "id": "auto/best-reasoning",
+          "name": "OmniRoute Best Reasoning",
+          "reasoning": true,
+          "contextWindow": 1050000,
+          "maxTokens": 32768
+        },
+        {
+          "id": "auto/best-fast",
+          "name": "OmniRoute Best Fast",
+          "reasoning": true,
+          "contextWindow": 1050000,
+          "maxTokens": 16384
+        },
+        {
+          "id": "auto/best-free",
+          "name": "OmniRoute Best Free",
+          "reasoning": true,
+          "contextWindow": 1000000,
+          "maxTokens": 32768
+        },
+        {
+          "id": "auto/deepseek",
+          "name": "OmniRoute DeepSeek",
+          "reasoning": true,
+          "contextWindow": 1000000,
+          "maxTokens": 32768
+        },
+        {
+          "id": "auto/qwen",
+          "name": "OmniRoute Qwen",
+          "reasoning": true,
+          "contextWindow": 1000000,
+          "maxTokens": 32768
+        },
+        {
+          "id": "auto/kimi",
+          "name": "OmniRoute Kimi",
+          "reasoning": true,
+          "contextWindow": 1048576,
+          "maxTokens": 32768
+        },
+        {
+          "id": "auto/glm",
+          "name": "OmniRoute GLM",
+          "reasoning": true,
+          "contextWindow": 1000000,
+          "maxTokens": 32768
+        }
+      ]
+    }
+  }
+}

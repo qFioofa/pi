@@ -1,4 +1,19 @@
 {
   "$schema": "https://pi.dev/schemas/settings.schema.json",
-  "theme": "yugen-ash"
+  "theme": "yugen-ash",
+  "defaultProvider": "omniroute",
+  "defaultModel": "auto/best-coding",
+  "packages": [
+    "npm:@narumitw/pi-statusline@0.51.6",
+    "npm:pi-context-view@0.9.0",
+    "npm:@tmustier/pi-usage-extension@0.10.2",
+    "npm:@juicesharp/rpiv-ask-user-question@2.16.0",
+    "npm:pi-web-access@0.48.0"
+  ],
+  "extensions": [
+    "extensions/pi-board",
+    "extensions/pi-trim"
+  ],
+  "skills": ["skills"],
+  "prompts": ["prompts"]
 }

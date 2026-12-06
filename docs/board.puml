@@ -1,0 +1,164 @@
+@startmindmap
+title Pi Config — карта решений\nпакеты + свои плагины + trim
+skinparam defaultFontName "DejaVu Sans"
+skinparam backgroundColor #151515
+skinparam defaultFontColor #E6E6E6
+skinparam NodeBackgroundColor #303030
+skinparam NodeFontColor #E6E6E6
+skinparam NodeBorderColor #7EAB8E
+skinparam ArrowColor #7EAB8E
+skinparam LineColor #7EAB8E
+skinparam shadowing false
+skinparam wrapWidth 280
+
+* Pi Config — Solutions
+left side
+** Pi core (built-in)
+*** A14 Global/local
+*** A16 Tree / fork / clone
+*** C6 tools / tool_search
+*** F1 Полный набор фич
+*** F2 Другие категории
+*** → pi config, /tree, packages
+
+** Наблюдаемость
+*** S4 pi-statusline 0.51.6
+**** A1 Текущее состояние
+**** A2 Замер по времени
+**** A4 Токены
+**** A6 Сколько потрачено на модель
+**** A9 Статус-бар
+**** → pi-statusline.json, Balanced
+*** S5 pi-context-view 0.9.0
+**** A10 Подробная информация
+**** → /context usage
+*** S9 usage 0.10.2
+**** A3 Статистика по моделям
+**** → /usage, один dashboard
+
+** Оркестрация
+*** S1 pi-dynamic-workflows 3.15.3
+**** A17 Graph
+**** B5 Риски → checkpoint
+**** B6 Выполнение
+**** B7 Оркестратор агентов
+**** B8 subagents
+**** B11 Граф строго в направлении
+**** B12 Строгий переход между точками
+**** B13 Graph-flow
+**** B14 Переходы контрольных точек
+**** B15 След. контрольная точка
+**** B16 Без зацикливания
+**** B17 Участки проекта
+**** → workflows/settings.json, budgets
+**** trim: workflow_control, auto-trigger
+*** S7 pi-plan-mode 0.64.0
+**** B2 Постановка плана
+**** B3 Сверка As-Is
+**** → docs/plans, read-only, allowlist
+*** S6 pi-rewind 0.5.0
+**** B14 Переходы контрольных точек
+**** → /rewind, 50 чекпоинтов
+
+** Вопросы
+*** S2 rpiv-ask-user-question 2.16.0
+**** B1 Уточнения
+**** D1 Задавать вопросы
+**** D2 Четкий выбор (однозначный)
+**** D3 Открытый вопрос с фокусом
+**** D4 Обширные варианты
+**** → typed options, max 4, criteria
+
+** Правила и ресурсы
+*** S16 AGENTS.md + prompts + skills
+**** B4 Критерии To-Be
+**** B9 Разделить на subagents?
+**** B10 Атомарное выполнение
+**** C1 Просто и лениво
+**** C2 Переиспользование
+**** C4 20% усилий → 80%
+**** D5 Разносторонние варианты
+**** D6 Отличия по критериям
+**** E4 Ссылка на внутренний шаг
+**** F3 Оформление в таблички
+**** G2 Plan → Act → Verify
+**** G6 Structured elicitation
+**** G7 Citations
+**** G10 Evals
+*** → docs/plans, prompts, skills
+
+right side
+** Grounding
+*** S3 pi-web-access 0.48.0
+**** E2 Доступ в интернет
+**** E3 Источники как в Google
+**** → web-search.json, retrieval-only
+*** S11 Context7 MCP
+**** C5 Ресурсы близко
+**** E1 Актуальная документация
+**** → lazy MCP tools
+
+** Экономия
+*** S8 pi-observational-memory 3.1.4 (по метрикам)
+**** A11 Саммаризация результатов
+**** C3 Максимальная экономия
+**** → один механизм компрессии
+**** не включать billion-context
+
+** Качество и безопасность
+*** S10 pi-lens 4.5.3
+**** G2 Verify: blockers
+**** → LSP, lint, type-check
+*** S13 pi-permission-system 46.1.1
+**** G9 Safety
+**** → deny destructive/secret
+*** pi-simplify 0.2.3 (опц.)
+**** упрощение кода
+
+** Свои плагины
+*** S14 pi-board
+**** A5 CPU
+**** A7 Состояние MCP
+**** A12 Общая картина
+**** A15 Конфиг vs проект
+**** F4 PlantUML
+**** → /board, plantuml tool, skill
+**** trim: сегменты через config
+*** S15 pi-trim
+**** C6 tools
+**** G5 Loop guard
+**** G9 Safety (частично)
+**** → allowlist tools по профилям
+**** trim: tool_call, tool_result
+
+** Best practices (G)
+*** G1 Context budget → S8 + S15
+*** G2 Plan/Act/Verify → S7 + S10 + S16
+*** G3 Контракты subagents → S1 + S16
+*** G4 DAG + чекпоинты → S1 + S6
+*** G5 Loop guard → S1 + S15
+*** G6 Structured elicitation → S2 + S16
+*** G7 Grounding → S3 + S11 + S16
+*** G8 Observability → S4 + S5 + S9 + S14
+*** G9 Safety → S13 + S15
+*** G10 Reproducibility → S16 + S17
+
+** Trim-слой
+*** pi-trim: active tools, tool_call, tool_result
+*** workflows: auto-trigger, workflow_control
+*** subagents: schedules, mentions, nested
+*** statusline: лишние сегменты
+*** web: провайдеры, video, cookies
+*** lens: LSP/lint, commit guard
+*** rewind: 50 чекпоинтов
+*** compression: только один
+*** MCP: lazy + allowlist
+
+** Опционально
+*** S12 tintinweb pi-subagents 0.26.3
+**** A8 life компоненты
+**** A13 Отдельное окно
+**** trim: schedules, mentions, nested
+*** pi-simplify 0.2.3
+**** качество кода
+@endmindmap
