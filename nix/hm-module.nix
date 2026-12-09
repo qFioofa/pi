@@ -36,18 +36,34 @@ in
   config = lib.mkIf cfg.enable {
     home.packages = lib.optional (cfg.package != null) cfg.package ++ [ pkgs.plantuml ];
 
-    home.file.".pi/agent/AGENTS.md".source = self + "/src/agent/AGENTS.md";
-    home.file.".pi/agent/settings.json".source = self + "/src/agent/settings.json";
-    home.file.".pi/agent/models.json".source = self + "/src/agent/models.json";
-    home.file.".pi/agent/mcp.json".source = self + "/src/agent/mcp.json";
-    home.file.".pi/agent/keybindings.json".source = self + "/src/agent/keybindings.json";
-    home.file.".pi/agent/themes/yugen-ash.json".source =
-      self + "/src/agent/themes/yugen-ash.json";
+    # force = true so activation replaces symlinks left by scripts/deploy.sh;
+    # otherwise Home Manager refuses to clobber them and the switch fails.
+    home.file.".pi/agent/AGENTS.md" = { source = self + "/src/agent/AGENTS.md"; force = true; };
+    home.file.".pi/agent/settings.json" = { source = self + "/src/agent/settings.json"; force = true; };
+    home.file.".pi/agent/models.json" = { source = self + "/src/agent/models.json"; force = true; };
+    home.file.".pi/agent/mcp.json" = { source = self + "/src/agent/mcp.json"; force = true; };
+    home.file.".pi/agent/keybindings.json" = { source = self + "/src/agent/keybindings.json"; force = true; };
+    home.file.".pi/agent/themes" = { source = self + "/src/agent/themes"; force = true; };
 
-    home.file.".pi/agent/extensions/_shared".source = self + "/src/agent/extensions/_shared";
-    home.file.".pi/agent/extensions/pi-board".source = self + "/src/agent/extensions/pi-board";
-    home.file.".pi/agent/extensions/pi-trim".source = self + "/src/agent/extensions/pi-trim";
-    home.file.".pi/agent/skills".source = self + "/src/agent/skills";
-    home.file.".pi/agent/prompts".source = self + "/src/agent/prompts";
+    home.file.".pi/agent/extensions/_shared" = { source = self + "/src/agent/extensions/_shared"; force = true; };
+    home.file.".pi/agent/extensions/pi-chat" = { source = self + "/src/agent/extensions/pi-chat"; force = true; };
+    home.file.".pi/agent/extensions/pi-board" = { source = self + "/src/agent/extensions/pi-board"; force = true; };
+    home.file.".pi/agent/extensions/pi-trim" = { source = self + "/src/agent/extensions/pi-trim"; force = true; };
+    home.file.".pi/agent/extensions/pi-messages" = { source = self + "/src/agent/extensions/pi-messages"; force = true; };
+    home.file.".pi/agent/extensions/pi-model" = { source = self + "/src/agent/extensions/pi-model"; force = true; };
+    home.file.".pi/agent/extensions/pi-continue" = { source = self + "/src/agent/extensions/pi-continue"; force = true; };
+    home.file.".pi/agent/extensions/pi-compact" = { source = self + "/src/agent/extensions/pi-compact"; force = true; };
+    home.file.".pi/agent/extensions/pi-skill" = { source = self + "/src/agent/extensions/pi-skill"; force = true; };
+    home.file.".pi/agent/extensions/pi-guard" = { source = self + "/src/agent/extensions/pi-guard"; force = true; };
+    home.file.".pi/agent/agents" = { source = self + "/src/agent/agents"; force = true; };
+    home.file.".pi/agent/subagents.json" = { source = self + "/src/agent/subagents.json"; force = true; };
+    home.file.".pi/agent/pi-lsp.json" = { source = self + "/src/agent/pi-lsp.json"; force = true; };
+    # The orchestrator reads its own home next to the agent dir: ~/.pi/workflows.
+    # Only the declarative files are linked; saved runs, journals and project
+    # state stay writable.
+    home.file.".pi/workflows/settings.json" = { source = self + "/src/agent/workflows/settings.json"; force = true; };
+    home.file.".pi/workflows/model-tiers.json" = { source = self + "/src/agent/workflows/model-tiers.json"; force = true; };
+    home.file.".pi/agent/skills" = { source = self + "/src/agent/skills"; force = true; };
+    home.file.".pi/agent/prompts" = { source = self + "/src/agent/prompts"; force = true; };
   };
 }

@@ -4,8 +4,10 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 export type FeatureId =
   | "context"
+  | "compact"
   | "status"
   | "cpu"
+  | "ram"
   | "workflows"
   | "agents"
   | "questions"
@@ -46,17 +48,25 @@ export const FEATURES: FeatureDef[] = [
     id: "context",
     group: "f",
     groupLabel: "Find / Context",
-    label: "Context widget",
-    hint: "context usage under the editor",
+    label: "Context segment",
+    hint: "context usage in the status bar",
     defaultEnabled: true,
     bind: "alt+shift+f",
+  },
+  {
+    id: "compact",
+    group: "f",
+    groupLabel: "Find / Context",
+    label: "Auto-compact 300k",
+    hint: "compact at 300k tokens (60% of a smaller window)",
+    defaultEnabled: true,
   },
   {
     id: "status",
     group: "u",
     groupLabel: "UI / Status",
-    label: "Status footer",
-    hint: "scope, enabled features, trim profile",
+    label: "Status bar",
+    hint: "mode, tools, model above the chat",
     defaultEnabled: true,
     bind: "alt+shift+u",
   },
@@ -65,7 +75,15 @@ export const FEATURES: FeatureDef[] = [
     group: "u",
     groupLabel: "UI / Status",
     label: "CPU segment",
-    hint: "host load average in status",
+    hint: "host load average in the sidebar",
+    defaultEnabled: true,
+  },
+  {
+    id: "ram",
+    group: "u",
+    groupLabel: "UI / Status",
+    label: "RAM segment",
+    hint: "host memory usage in the sidebar",
     defaultEnabled: true,
   },
   {
@@ -289,19 +307,113 @@ export function readCpuLoad(): string {
   }
 }
 
-export function mcpServerCount(pi: { getMcpServers(): unknown }, cwd?: string): number {
-  const names = new Set<string>();
+export interface RamUsage {
+  percent: number | null;
+  usedGb: number | null;
+  totalGb: number | null;
+  /** Resident memory of the Pi process itself, in MiB. */
+  selfMb: number | null;
+}
+
+export function readRam(): RamUsage {
+  try {
+    const raw = readFileSync("/proc/meminfo", "utf8");
+    const field = (key: string): number | undefined => {
+      const match = raw.match(new RegExp(`^${key}:\\s+(\\d+)`, "m"));
+      return match ? Number(match[1]) : undefined;
+    };
+    const selfMb = process.memoryUsage().rss / 1024 / 1024;
+    const totalKb = field("MemTotal");
+    const availableKb = field("MemAvailable") ?? field("MemFree");
+    if (!totalKb || availableKb == null) {
+      return { percent: null, usedGb: null, totalGb: null, selfMb };
+    }
+    const usedKb = Math.max(0, totalKb - availableKb);
+    return {
+      percent: (usedKb / totalKb) * 100,
+      usedGb: usedKb / 1024 / 1024,
+      totalGb: totalKb / 1024 / 1024,
+      selfMb,
+    };
+  } catch {
+    return { percent: null, usedGb: null, totalGb: null, selfMb: null };
+  }
+}
+
+/** Live server state: proven by tools first, then by the reachability probe. */
+export type McpState = "connected" | "failed" | "needs-auth" | "unknown";
+
+export interface McpServerInfo {
+  name: string;
+  exposure: string;
+  enabled: boolean;
+  transport: "http" | "stdio";
+  /** URL for http servers, `command arg …` for stdio ones. */
+  target: string;
+  /** Non-hidden `mcp__<server>__*` tools: proof that the server connected. */
+  tools: number;
+  state: McpState;
+  /** Short reason for `failed` / `needs-auth`, e.g. `econnrefused` or `http 401`. */
+  detail?: string;
+}
+
+export interface McpProbe {
+  state: McpState;
+  detail?: string;
+}
+
+interface McpServerConfig {
+  enabled?: boolean;
+  exposure?: string;
+  url?: string;
+  command?: string;
+  args?: string[];
+}
+
+/** Probe results keyed by server name; refreshed by the board, read by the sidebar. */
+const mcpProbes = new Map<string, McpProbe>();
+
+export function setMcpProbe(name: string, probe: McpProbe | undefined): void {
+  if (probe) mcpProbes.set(name, probe);
+  else mcpProbes.delete(name);
+}
+
+/** `mcp__<namespace>__<tool>` prefix for a server, mirroring Pi's naming. */
+function mcpToolPrefix(name: string): string {
+  return `mcp__${name.replace(/[^A-Za-z0-9_]/g, "_")}__`;
+}
+
+function mcpTransport(config: McpServerConfig | undefined): {
+  transport: "http" | "stdio";
+  target: string;
+} {
+  if (config?.url) return { transport: "http", target: config.url };
+  const command = [config?.command ?? "", ...(config?.args ?? [])].join(" ").trim();
+  return { transport: "stdio", target: command };
+}
+
+export function mcpServerInfos(
+  pi: { getMcpServers(): unknown; getAllTools?(): ToolLike[] },
+  cwd?: string,
+): McpServerInfo[] {
+  const configs = new Map<string, McpServerConfig>();
   const files = [join(getAgentDir(), "mcp.json")];
   if (cwd) files.push(join(cwd, ".pi", "mcp.json"));
 
-  for (const file of files) {
+  for (const [index, file] of files.entries()) {
     if (!existsSync(file)) continue;
     try {
       const data = JSON.parse(readFileSync(file, "utf8")) as {
-        mcpServers?: Record<string, { enabled?: boolean }>;
+        mcpServers?: Record<string, McpServerConfig>;
       };
       for (const [name, config] of Object.entries(data.mcpServers ?? {})) {
-        if (config?.enabled !== false) names.add(name);
+        if (config?.enabled === false) {
+          // A project override can switch off a user-level server.
+          if (index > 0) configs.delete(name);
+          continue;
+        }
+        // A project entry replaces the user-level entry with the same name.
+        configs.set(name, { ...configs.get(name), ...config });
       }
     } catch {
       // ignore malformed files; Pi reports them separately
@@ -310,21 +422,126 @@ export function mcpServerCount(pi: { getMcpServers(): unknown }, cwd?: string): 
 
   try {
     const servers = pi.getMcpServers();
-    if (Array.isArray(servers)) {
-      for (const server of servers) {
-        if (typeof server === "string") names.add(server);
-        else if (server && typeof server === "object" && "name" in server) {
-          names.add(String((server as { name: unknown }).name));
-        }
+    const list: unknown[] = Array.isArray(servers)
+      ? servers
+      : servers && typeof servers === "object"
+        ? Object.entries(servers).map(([name, config]) => ({ name, config }))
+        : [];
+    for (const server of list) {
+      if (typeof server === "string") {
+        if (!configs.has(server)) configs.set(server, {});
+        continue;
       }
-    } else if (servers && typeof servers === "object") {
-      for (const name of Object.keys(servers)) names.add(name);
+      if (!server || typeof server !== "object") continue;
+      const name = String((server as { name?: unknown }).name ?? "");
+      if (!name) continue;
+      const config = (server as { config?: McpServerConfig }).config;
+      configs.set(name, { ...configs.get(name), ...config });
     }
   } catch {
     // runtime list is best-effort
   }
 
-  return names.size;
+  let tools: ToolLike[] = [];
+  try {
+    tools = pi.getAllTools?.() ?? [];
+  } catch {
+    // tool list is best-effort; probes still describe reachability
+  }
+
+  const infos = [...configs].map(([name, config]): McpServerInfo => {
+    const prefix = mcpToolPrefix(name);
+    const live = tools.filter(
+      (tool) => tool.name.startsWith(prefix) && tool.exposure !== "hidden",
+    ).length;
+    const probe = mcpProbes.get(name);
+    const state: McpState = live > 0 ? "connected" : probe?.state ?? "unknown";
+    return {
+      name,
+      exposure: config?.exposure ?? "codemode",
+      enabled: true,
+      ...mcpTransport(config),
+      tools: live,
+      state,
+      detail: state === "connected" ? undefined : probe?.detail,
+    };
+  });
+
+  return infos.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+const MCP_INITIALIZE = JSON.stringify({
+  jsonrpc: "2.0",
+  id: 1,
+  method: "initialize",
+  params: {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "pi-board", version: "1" },
+  },
+});
+
+/** `econnrefused` / `timeout` — short enough for the 32-column sidebar. */
+function shortError(error: unknown): string {
+  const source = error as { name?: string; code?: string; cause?: { code?: string } } | undefined;
+  const code = source?.cause?.code ?? source?.code;
+  if (code) return code.toLowerCase();
+  if (source?.name === "TimeoutError" || source?.name === "AbortError") return "timeout";
+  const message = error instanceof Error ? error.message : String(error);
+  return message.split("\n")[0].toLowerCase().slice(0, 20);
+}
+
+/**
+ * One MCP `initialize` per http server: cheapest honest answer to "is it up".
+ * stdio servers cannot be probed this way, so they keep whatever the tools say.
+ */
+export async function probeMcpServers(
+  servers: Pick<McpServerInfo, "name" | "transport" | "target">[],
+  timeoutMs = 2000,
+): Promise<void> {
+  await Promise.all(
+    servers.map(async (server) => {
+      if (server.transport !== "http" || !server.target) return;
+      try {
+        const response = await fetch(server.target, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+          },
+          body: MCP_INITIALIZE,
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        try {
+          await response.body?.cancel();
+        } catch {
+          // an already consumed body is fine
+        }
+        if (response.ok) setMcpProbe(server.name, { state: "connected" });
+        else if (response.status === 401 || response.status === 403) {
+          setMcpProbe(server.name, { state: "needs-auth", detail: `http ${response.status}` });
+        } else {
+          setMcpProbe(server.name, { state: "failed", detail: `http ${response.status}` });
+        }
+      } catch (error) {
+        setMcpProbe(server.name, { state: "failed", detail: shortError(error) });
+      }
+    }),
+  );
+}
+
+export function mcpServerNames(
+  pi: { getMcpServers(): unknown; getAllTools?(): ToolLike[] },
+  cwd?: string,
+): string[] {
+  return mcpServerInfos(pi, cwd).map((server) => server.name);
+}
+
+export function mcpServerCount(
+  pi: { getMcpServers(): unknown; getAllTools?(): ToolLike[] },
+  cwd?: string,
+): number {
+  return mcpServerInfos(pi, cwd).length;
 }
 
 export function scopeLabel(ctx: {

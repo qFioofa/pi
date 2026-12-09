@@ -5,6 +5,8 @@ import {
   saveState,
   type TrimProfile,
 } from "../_shared/features.ts";
+import { selectOverlay } from "../_shared/overlay.ts";
+import { registerLeader } from "../_shared/leader.ts";
 
 const PROFILES: TrimProfile[] = ["off", "strict", "read", "plan"];
 
@@ -29,6 +31,24 @@ export default function piTrim(pi: ExtensionAPI) {
     }
   }
 
+  async function pickProfile(ctx: ExtensionContext): Promise<void> {
+    const picked = await selectOverlay(
+      ctx,
+      `Trim profile · current ${state.profile}`,
+      PROFILES.map((profile) => `${profile} — ${HELP[profile]}`),
+      { active: PROFILES.indexOf(state.profile), width: "62%" },
+    );
+    if (!picked) return;
+    apply(picked.split(" ")[0] as TrimProfile, ctx);
+  }
+
+  function toggleTrim(ctx: ExtensionContext): void {
+    apply(state.profile === "off" ? "strict" : "off", ctx);
+  }
+
+  registerLeader({ keys: "m t", label: "trim profile picker", run: (ctx) => pickProfile(ctx) });
+  registerLeader({ keys: "t t", label: "toggle trim allowlist", run: (ctx) => toggleTrim(ctx) });
+
   pi.registerCommand("trim", {
     description: "Set tool allowlist profile: off | strict | read | plan | status",
     handler: async (args, ctx) => {
@@ -40,16 +60,7 @@ export default function piTrim(pi: ExtensionAPI) {
       }
 
       if (!value) {
-        if (ctx.mode !== "tui") {
-          ctx.ui.notify(`trim profiles: ${PROFILES.join(", ")}`, "info");
-          return;
-        }
-        const picked = await ctx.ui.select(
-          `Trim profile (current: ${state.profile})`,
-          PROFILES.map((profile) => `${profile} — ${HELP[profile]}`),
-        );
-        if (!picked) return;
-        apply(picked.split(" ")[0] as TrimProfile, ctx);
+        await pickProfile(ctx);
         return;
       }
 
@@ -62,7 +73,7 @@ export default function piTrim(pi: ExtensionAPI) {
     },
   });
 
-  pi.on("session_start", async (_event, ctx) => {
+  pi.on("session_start", async (_event, _ctx) => {
     state = loadState();
     if (state.baseTools.length === 0) {
       state.baseTools = pi.getActiveTools();

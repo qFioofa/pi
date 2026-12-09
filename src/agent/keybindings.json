@@ -8,5 +8,7 @@
   "app.model.select": "alt+m",
   "app.thinking.toggle": "alt+t",
   "app.tools.expand": "alt+o",
-  "app.message.copy": "alt+shift+y"
+  "app.message.copy": "alt+shift+y",
+  "tui.select.up": ["up", "ctrl+k"],
+  "tui.select.down": ["down", "ctrl+j"]
 }

@@ -1,0 +1,7 @@
+{
+  "tiers": {
+    "small": "omniroute/auto/best-fast:low",
+    "medium": "omniroute/auto/best-coding:medium",
+    "big": "omniroute/auto/best-reasoning:high"
+  }
+}

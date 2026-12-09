@@ -14,7 +14,10 @@
 
 - Never print or commit secrets (`.env`, keys, tokens, credentials).
 - Destructive commands (`rm -rf`, `git push`, `kamal setup`, `terraform apply`,
-  `kubectl delete`) require explicit user confirmation.
+  `kubectl delete`) require explicit user confirmation — `extensions/pi-guard`
+  спрашивает или блокирует их на уровне `tool_call`, поэтому правило не
+  зависит от того, прочитал ли его модель. `/guard status` показывает правила,
+  `/guard off` снимает на сессию. Без UI такой вызов запрещается.
 - Database work is read-only by default: `SELECT`/`EXPLAIN` only. Any DDL or
   `UPDATE`/`DELETE` needs a dry-run and explicit approval.
 
@@ -40,15 +43,211 @@
 
 ## Quick access
 
-- `ctrl+space` или `ctrl+;` открывают панель `/quick`: категории, включение
-  и отключение функций, подсказки по биндам. `/quick i` сразу открывает
-  категорию AI/Agents.
+- `ctrl+space` открывает command palette в стиле opencode: поиск по
+  названию, `↑↓`/`ctrl+n`/`ctrl+p` — движение, `⏎` — запуск, `esc` —
+  закрыть, группы `tools` / `session` / `view`. `/quick` и leader `f c`
+  открывают ту же палитру; `space` (пустой редактор) — nVim leader,
+  `ctrl+;` — резервный триггер.
 - Группы повторяют which-key из nvim: `f` context, `i` agents, `w` web,
   `c` code, `d` diagnostics/MCP, `p` plantuml, `t` trim, `u` UI.
-- `P` в панели циклит trim-профиль: `off` → `strict` → `read` → `plan`.
-- Прямые бинды: `alt+shift+f/u/w/a/q/l/m/p/t`.
+- `tab` (даже когда сообщение уже набрано; открытый autocomplete оставляет
+  `tab` себе) и `P` в `/quick` циклит режим:
+  `build` → `plan` → `read` → `strict`. `/mode` без аргумента открывает
+  интерактивный выбор с графом переходов; `/mode build|plan|read|strict|next`
+  переключает явно. `/graph` показывает граф, `/ask Вопрос? | A | B` задаёт
+  интерактивный вопрос в стиле opencode: под вариантами — ряд
+  `submit · write · cancel`, `write` открывает строку ввода и дописывает
+  заметку к выбранному варианту (ответ = `вариант` + `user notes: …`),
+  пустой ввод просто возвращает к списку, `w`/`s`/`c` — те же действия.
+- Прямые бинды: `alt+shift+f/u/w/a/q/l/m/p/t/s/g`, `alt+shift+c` (rail).
+- Pi запускается в `fullscreen` в три колонки (флейвор opencode dev):
+  имя проекта живёт в плавающем окне — non-capturing overlay
+  (`showOverlay`, anchor `top-center`, ширина по контенту, clamp по
+  центральной колонке), `⌂ <проект> · <сессия> · ◔ <токены> · ↪ <ветка>[*]
+  · ⚙ N · ⠋ 2.4s · Σ 12m30s <glyph>` на surface-фоне, в рамке `╭─╮ │ ╰─╯` цветом
+  режима (build green / plan cyan / read yellow / strict red): три строки,
+  поэтому первые две строки header-карточки он перекрывает — это плата за
+  единственное окно с рамкой;
+  виден всегда, не скроллится с чатом, не перекрывает rail/sidebar, ввод
+  остаётся в редакторе; скрывается на время диалогов (`/mode`, `/quick`,
+  `/ask`) и тоньше 60 колонок. Сегменты: контекст только токенами
+  (`◔ 92k`, цвет — рампа green → yellow → red из `_shared/ctx.ts`:
+  `ctxTone` меряет долю бюджета compact, поэтому на окне 1M ступеньки
+  ложатся на ≤50k green, 100k, 150k yellow, 200k, ≥250k red, а на
+  маленьком окне сжимаются вместе с ним), git-ветка со `*`
+  при незакоммиченных изменениях (обновление раз в 20 с), счётчик активных
+  инструментов, таймер хода (сброс на `agent_end`) и часы всей задачи
+  `Σ 12m30s` (стартуют по промпту, переживают внутренние ходы и
+  инструменты, стоят на `agent_end`, потом тускнеют; `lastTaskMs` живёт
+  до `session_tree`/shutdown). Reveal на 4 с после
+  `session_start` / `/name` / fork / смены ветки разворачивает детали —
+  `◔ 92k/300k ▰▰▱▱▱ 31%` и `▸ N msgs` (знаменатель и процент — бюджет compact,
+  не окно модели; метр — та же рампа `ctxMeter`, пять клеток, чтобы чип не рос); на узком терминале сегменты режутся
+  справа налево (таймер → `Σ` → `⚙` → ветка), `⌂ проект`, имя сессии, MCP-аларм
+  `↪ N!` и глиф состояния не режутся. Сессии — нативный `/resume` (палитра
+  `ctrl+space` → `resume session`, Tab — другие каталоги, Ctrl+D —
+  удаление). Слева rail 24 колонки — activity (`⠋ working` / `● idle`),
+  пункты `▏1 session`, `2 context` … `9 trim` с `вкл/всего`, mode-pill и
+  tamagotchi-кот (11×8 клеток = 22×32 braille-точки): калачиком с Zzz
+  и закрытыми глазами в `idle`, лежит на спине и лапами пинает клубок,
+  который катается по кругу, в `thinking`, лижет миску с едой в `working`,
+  сидит довольный с `w` и искорками в `done`, напуган и взъерошен — спина
+  дугой с торчащей шерстью, распушённый хвост, блюдца вместо глаз и `!` —
+  в `error`; дышит, моргает, шевелит ушами и хвостом; подпись `cat
+  curl/yarn/laps/purr/bristle`; `PI_GLYPHS=0` — ASCII-кот.
+  Каждая точка несёт слой: `fur` — тон состояния, `ink` — `accent` зрачков,
+  `shadow` — `border` эллипса на полу, `prop` — `gold` для `z`/`?`/`!`,
+  искорок и еды, `yarn` — `coral` клубка, `thread` — `muted` нитки,
+  `bowl` — `violet` миски. Rail красит прогоны одинаковых слоёв отдельными
+  span'ами, поэтому глаз — блок 2×2 точки, *владеющий клеткой* (точка-зрачок
+  в заливке была бы того же цвета, что шерсть, и читалась дыркой), а тень
+  отделяет силуэт от фона.
+  Арт — `_shared/cat-art.ts` (чистая геометрия в точках), превью и
+  инварианты — `node scripts/cat-preview.mts [state] [--ascii] [--stack]
+  [--tones]` (`--tones` — сетка 22×32 точками с буквой слоя, бюджет
+  чернил ≤54 клеток).
+  Скилл-чип проверяется так же: `node scripts/skill-chip.mts --rows`
+  (перехват голого `/skill:name`, transform, ширина чипа).
+  Категории переключаются: `[`/`]` двигают курсор, `enter`
+  открывает список фич категории (тумблеры), `/categories
+  [f|i|w|c|d|p|t|u]` — напрямую. Центр — нативный чат Pi.
+  Над чатом — центрированная стартовая карточка: `✦ qFioofa pi ✦`,
+  `session` (имя сессии + msgs, обновляется на `session_info_changed`),
+  rule, mode-flow `[build] → [plan] → [read] → [strict]`, пункты
+  `context` (ctx tokens/300k + % бюджета compact + метр `▰▰▰▱▱▱▱▱` из
+  `ctxMeter`, rules/skills/prompts/tools),
+  `model`/`project`/`scope`/`keys`/`agents` друг за другом. Каждая
+  строка клиппится по ширине центральной колонки — rail и sidebar
+  не перекрываются. Нативный блок Pi core
+  `[Context]/[Skills]/[Prompts]/[Extensions]` выключен через
+  `quietStartup: "header"`, его данные показывает строка `context`.
+  Справа sidebar 32 колонки с левой линией `│`: activity (с `▸ queued`,
+  когда `ctx.hasPendingMessages()`), `session`
+  (mode/model/branch/scope/msgs), `usage`
+  (ctx/cost/turn/task/cpu/ram/tools/think), `mcp · N` со статус-точками, `last`
+  (you/ai). `turn` — токены/стоимость/время текущего хода (input+output из
+  usage-записей, сброс на `agent_start`, после `agent_end` остаются от
+  последнего хода), поэтому `cost` — сессия, `turn` — один запрос, а `task` —
+  вся задача от промпта до `agent_end` (акцентом во время работы). Статус MCP живой: `●` зелёный — есть не-hidden
+  `mcp__<server>__*` tools, красный — проба упала (`econnrefused`,
+  `timeout`, `http 5xx`), жёлтый — `needs-auth` (401/403), приглушённый —
+  неизвестно (stdio без подключения). Пробу шлёт `probeMcpServers`
+  (`_shared/features.ts`): один HTTP `initialize` на url-сервер при старте
+  и раз в 60 с (`MCP_PROBE_MS`), поэтому лежащий `bookworm` виден как
+  `● bookworm econnrefused`, а не зелёным. Рамок нет, только
+  hairline-правила `session ────`; палитра — `_shared/palette.ts`,
+  сгенерированный `scripts/theme-sync.mjs` из opencode-темы (и
+  ре-экспортированный `_shared/opencode.ts`): accent `#FFBE89`, режимы
+  green/yellow/cyan/red = `success`/`warning`/`seafoam`/`error`,
+  `muted #A9A9A9`, `border #505050` (`overlay`, не `colors.border`).
+  Руками палитру не правят: меняется opencode-тема → `theme-sync` →
+  `--check`. У `mode`-chip
+  background цветом режима (build/plan/read/strict), выбранные пункты и
+  активная категория тоже с background, `ctx`/`cpu`/`ram` меняют цвет
+  при росте (`ctx` — рампа green → yellow → red по 50k-ступеням, см. выше).
+  `ram` — `used/total g %` из `/proc/meminfo` + `pi <rss>`
+  (`process.memoryUsage()`), т.е. сколько занимает сам Pi.
+- Ввод — как в opencode: `CustomEditor` с рамкой `╭─ <mode> ─…─╮`,
+  `│ ❯ текст` и `╰─…─╯`; цвет рамки и background меняются вместе с MODE;
+  история, autocomplete, submit и мышь работают.
+- Под редактором — строка хинтов (`space leader · [ ] category ·
+  ⏎ send · ⇥ mode · ctrl+space cmds`, в работе `esc stop · ctrl+o
+  expand · ctrl+space cmds`). Футер убран.
+- Дисплей в `settings.json`: `fullscreenScrollbar: "always"` (чат — главная
+  колонка), `terminal.clearOnShrink: true` (ghost-строки после скрытия
+  панелей/оверлеев), `terminal.showTerminalProgress: true` (OSC 9;4 в табе).
+  Все диалоги (`/mode`, `/ask`, `/quick`, `/parallel`, `/messages`, категории,
+  `selectOverlay`) передают в `ctx.ui.custom` `blocked: { kind: "question",
+  message }` — терминал с OSC 7501 показывает «ждёт ответа», а не «работает».
+  `scrollbarThumb` в теме — `primary`: после отказа от футера это единственный
+  скролл-индикатор.
+- Оверлеи `/mode`, `/graph`, `/ask`, `/parallel` и палитра — в акцентной
+  рамке, варианты ответов по центру и с подсветкой; в `/ask` и `board_ask`
+  под вариантами — ряд `submit · write · cancel` (`w` — написать заметку,
+  `s` — отправить выбранное, `c`/esc — отмена).
+- `/parallel` (leader `i p`) — composer параллельных агентов: `a`/`e`/`d`
+  задачи, `t` tier, `r` запуск фан-аута через `/workflows`; прогресс —
+  `/workflows`.
+- `/continue` (алиас `/cont`, leader `i c`) — продолжить с места без
+  пересказа контекста («continue from where you left off», не повторять
+  план); если агент стримит, сообщение уходит `followUp`.
+- Скиллы не отправляются сами: `pi-skill` перехватывает голый
+  `/skill:name` на `input` и держит его чипом `⌁ skill:name × alt+x` над
+  редактором (`/skill` — пикер, `/skill off`/`alt+x` — снять, leader
+  `i s`), а при отправке превращает в `/skill:name <текст>` — раскрывает
+  уже core.
+- `PI_BOARD_STATE=idle|thinking|working|done|error` фиксирует activity,
+  `PI_GLYPHS=0` отключает глифы (fallback `*`, `|`).
+  `alt+shift+c` или `/chatbar` — rail, `alt+shift+s` или `/sidebar` —
+  sidebar, `/menu` или `ctrl+alt+m` — строка хинтов.
+- MCP-блок показывает серверы с exposure, статус-точками и `/mcp manage`;
+  branch/scope не дублируются в rail. `mcp.json`: context7 (deferred),
+  jira и bookworm (HTTP localhost), aas (stdio `node .../aas-mcp.js`).
+- `ctrl+k` / `ctrl+j` движут как `↑` / `↓` на всех экранах: глобальный
+  input-listener в pi-board переписывает клавишу в стрелочную
+  последовательность до того, как её получит сфокусированный компонент
+  (`_shared/keys.ts`). Работает в палитре, `/mode`, `/ask`, `/parallel`,
+  категориях rail, `/resume`, `/tree`, `/mcp`, селекторе моделей и в самом
+  редакторе (там `ctrl+k`/`ctrl+j` больше не удаляют до конца строки и не
+  вставляют перевод строки — их забрали стрелки).
+- Vim scroll чата: `ctrl+e/y` — строка, `ctrl+d/u` — полстраницы,
+  `ctrl+f/b` — страница, `gg`/`G` — верх/низ (когда редактор пуст).
+- Панели встроены в нативный layout Pi через `HStack` (`setLayoutRoot`);
+  overlay только у плавающего окна проекта (`⌂ проект · сессия`, anchor
+  `top-center`, `nonCapturing`). Чат не перекрывается. Rail скрывается
+  меньше 120 колонок (или высоты 30), sidebar — меньше 100 (высоты 28).
 - `/trim off|strict|read|plan|status` — allowlist инструментов.
-- Контекст и стоимость: `/context`, `/usage`, footer `pi-statusline`.
+- `/guard status|on|off|output on|off|list|limits <N>` — permission-гейт bash и
+  потолок tool-output (600 строк / 30k байт); состояние — `pi-guard.json`.
+- Промпты `/think /ui /gems /db /deploy-check` — порт opencode-команд
+  (`prompts/`), скиллы-зависимости — `skills/{postgres-safety,rails-gem-selection,
+  devops-runbook}`.
+- Реестр субагентов (`~/.pi/agent/agents/*.md`, `@tintinweb/pi-subagents`):
+  `architect`, `reviewer`, `ui-designer`, `db-optimizer`; вызов — `Agent`-тул
+  или `@reviewer ...`, в workflows — `agentType`. Только чтение
+  (`tools:` без edit/write), кроме reviewer/db-optimizer (bash нужен для
+  `git diff`/`psql`).
+- Контекст и стоимость: `/context`, `/usage`; статус — в `usage`-секции
+  sidebar, футера больше нет. Бюджет контекста — `_shared/ctx.ts`:
+  `CTX_COMPACT_AT = 300k`, `compactAt(window)` = `min(300k, 60% окна)`,
+  и от него же считают цвет и процент `ctxTone`/`ctxShare`. Сжимает
+  `extensions/pi-compact`: на `turn_end` смотрит `getContextUsage()` и
+  зовёт `ctx.compact()`, когда токены выше `compactAt` (флаг `armed` не даёт
+  сжаться дважды подряд, `blockedAt` — повторить после ошибки только с +10k);
+  выключатель — тумблер `auto-compact 300k` в категории `context`
+  (`compact` в `pi-board.json`). `settings.json` держит `modelOverrides`
+  на каждый `omniroute/auto/*` как статичный backstop (`reserveTokens` =
+  `contextWindow - 300000`), а обычный `reserveTokens` не задан —
+  незнакомая модель с маленьким окном не будет сжиматься каждый ход.
+  `keepRecentTokens: 20000`.
+- Чат размечен по ролям и статусу (`extensions/pi-chat`): у каждого блока
+  одна строка-тег, а всё, что не ответ, уезжает в приглушённую полосу
+  (`mdQuote` + спина `│`). `▌ you · 03 · 14:22` инлайн-кодом (sage) в панели
+  промпта — номер турна и время; `⋮ work · 12 lines · 3 tools · read, bash` —
+  сообщение, которое вызвало тулы (прогресс-бормотание), тело цитатой;
+  `✦ answer · done · 12 lines · ≈40s` — финальный ответ, полный контраст и
+  hairline `────`; `◌ thinking · 24 lines` — раскрытый think-блок, тело
+  цитатой, у скрытого `◌ thinking…` (`setHiddenThinkingLabel`).
+  `work`/`answer` решает классификатор: ассистентское сообщение с tool-call
+  частями — работа, без них — ответ; ключ — первые 64 символа текста
+  (`message_update`/`message_end`) плюс id записи на resume через `getBranch()`.
+  Код-фенсы из цитаты выносятся (`dimBody`), чтобы курсив темы не попадал на
+  код. Tool-строки без своего рендерера (MCP, web, agents, plantuml,
+  board_ask) получают глиф семейства (`⇄` mcp, `↪` web, `☰` agents,
+  `✦` plantuml, `?` ask, `◈` inspect, `✎` edit, `❯` shell) + короткое имя
+  (`mcp · jira/search`) + аргументы + футер `✓ 320ms · 3 lines` /
+  `✕ failed · 90ms` / `⠹ running`; у ошибки первая строка причины красным
+  вместо превью. Выключатели: `PI_CHAT=0`, `PI_CHAT_CHAT_DIM=0`,
+  `enabled.chat` / `enabled["chat-dim"]` в `pi-board.json`.
+  Встроенные bash/read/edit/grep сохраняют свои рендереры (`$ cmd`, пути,
+  диффы, таймеры) — резолвер их не трогает. Активная тема — `yugen-ash-paper`:
+  та же палитра, но `userMessageBg` = `paper` (#2C221F), т.е. панель промпта
+  больше не совпадает с `toolPendingBg` (`surface`, #1E1E1E). Вариант
+  объявлен в `VARIANTS` внутри `scripts/theme-sync.mjs`, генерируется вместе
+  с базой и проверяется `--check`. Все `themes/*.json`, включая базу, —
+  обычные файлы из `theme-sync` (HM-симлинк в nix store убран), так что
+  `node scripts/theme-sync.mjs --check` говорит `all in sync`; вернуть
+  HM-управление можно, вернув `themes` в `nix/hm-module.nix`.
 
 ## Agent loop
 
@@ -59,6 +258,14 @@
 - Сначала As-Is, потом To-Be, потом риски, потом изменения.
 - 20/80: сначала самый дешёвый шаг, который снимает неопределённость.
 - Атомарно: один шаг — один проверяемый результат.
+- Мультиагентство: задача делится на 2+ независимых шага или это аудит/
+  ревью по многим файлам — workflow (`/orchestrate` или слово `workflow`
+  в промпте): фазы, бюджет, checkpoint перед разрушительным шагом, каждому
+  subagent — контракт (вход, выход, tools, лимиты). Для одной правки — нет.
+  «Один ищет — другой делает»: `pipeline`/`phase` — дешёвый агент собирает
+  план, `big` реализует; фан-аут независимых задач — `/parallel` или
+  `parallel([...])`; прогресс — `/workflows` (или `/workflows status`,
+  `workflow_control status`), журналы — `~/.pi/workflows/projects/`.
 - Grounding: внешний факт — ссылка на источник; внутренний — `file:line`.
 - Таблицы для сравнений, PlantUML для структуры (tool `plantuml`).
 - Не зацикливаться: budget/timeout/max rounds; останавливаться, если

@@ -1,0 +1,46 @@
+@startuml
+' Граф переходов режимов pi-board. Цвета — из panels/palette.puml (тема opencode).
+!include panels/palette.puml
+
+title Pi — граф переходов режимов\n<size:11><color:$muted>tab циклит build → plan → read → strict → build; /mode открывает picker</color></size>
+
+skinparam backgroundColor $bg
+skinparam defaultFontName "DejaVu Sans"
+skinparam defaultFontColor $text
+skinparam shadowing false
+skinparam ArrowColor $crimson
+skinparam ArrowThickness 2
+skinparam ArrowFontColor $muted
+skinparam ArrowFontSize 11
+skinparam state {
+  BackgroundColor $surface
+  BorderColor $crimson
+  FontColor $text
+  FontSize 13
+}
+
+state "build\n<size:10><color:$muted>all tools</color></size>" as build
+state "plan\n<size:10><color:$muted>read-only + plan</color></size>" as plan
+state "read\n<size:10><color:$muted>read-only</color></size>" as read
+state "strict\n<size:10><color:$muted>core + enabled</color></size>" as strict
+
+[*] --> build
+build --> plan : tab
+plan --> read : tab
+read --> strict : tab
+strict --> build : tab
+
+note bottom of build
+  /graph — граф переходов
+  /mode  — интерактивный picker
+  /ask   — вопрос с вариантами
+end note
+
+legend right
+  <color:$success>■</color> build   all tools
+  <color:$tide>■</color> plan    read-only + plan
+  <color:$warning>■</color> read    read-only
+  <color:$error>■</color> strict  core + enabled
+endlegend
+
+@enduml

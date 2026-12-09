@@ -1,8 +1,29 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Key, matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
+import { basename, join } from "node:path";
+import {
+  CustomEditor,
+  getAgentDir,
+  loadProjectContextFiles,
+} from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
+import {
+  HStack,
+  Key,
+  isViewportTUI,
+  matchesKey,
+  mixColors,
+  parseColor,
+  truncateToWidth,
+  visibleWidth,
+  type Color,
+  type Component,
+  type KeyId,
+  type OverlayHandle,
+  type TUI,
+  type TuiMouseEvent,
+  type TuiMouseEventResult,
+} from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import {
   FEATURES,
@@ -10,13 +31,41 @@ import {
   featureEnabled,
   loadState,
   mcpServerCount,
+  mcpServerInfos,
+  probeMcpServers,
   readCpuLoad,
+  readRam,
   saveState,
   scopeLabel,
-  type BoardState,
+  type FeatureDef,
   type FeatureId,
   type TrimProfile,
 } from "../_shared/features.ts";
+import { arrowAlias } from "../_shared/keys.ts";
+import {
+  CRIMSON,
+  G,
+  INK,
+  accent,
+  cursorMark,
+  tag,
+} from "../_shared/glyphs.ts";
+import {
+  OC,
+  dot,
+  fit,
+  heading,
+  hintRow,
+  kv,
+  oc,
+  railRow,
+  type Hint,
+  type OcColor,
+} from "../_shared/opencode.ts";
+import { cardLines } from "../_shared/overlay.ts";
+import { compactAt, ctxMeter, ctxShare, ctxTone } from "../_shared/ctx.ts";
+import { catFrameRich, type CatTone } from "../_shared/cat.ts";
+import { bindLeader, openLeader, registerLeader } from "../_shared/leader.ts";
 
 const PLANTUML_SCHEMA = Type.Object({
   source: Type.String({ description: "PlantUML source text" }),
@@ -24,50 +73,1219 @@ const PLANTUML_SCHEMA = Type.Object({
   format: Type.Optional(Type.String({ description: "svg or png (default svg)" })),
 });
 
-const PROFILE_ORDER: TrimProfile[] = ["off", "strict", "read", "plan"];
+const ASK_SCHEMA = Type.Object({
+  question: Type.String({ description: "Question to ask the user" }),
+  options: Type.Array(Type.String(), {
+    minItems: 2,
+    maxItems: 6,
+    description: "Answer options, most relevant first",
+  }),
+});
+
+const PROFILE_ORDER: TrimProfile[] = ["off", "plan", "read", "strict"];
+
+const MODE_LABELS: Record<TrimProfile, string> = {
+  off: "build",
+  strict: "strict",
+  read: "read",
+  plan: "plan",
+};
+
+function modeLabel(profile: TrimProfile): string {
+  return MODE_LABELS[profile] ?? profile;
+}
+
+const MODE_HEX: Record<TrimProfile, string> = {
+  off: OC.green,
+  plan: OC.cyan,
+  read: OC.yellow,
+  strict: OC.red,
+};
+
+const MODE_HINT: Record<TrimProfile, string> = {
+  off: "all tools",
+  plan: "read-only + plan",
+  read: "read-only",
+  strict: "core + enabled",
+};
+
+const THINKING_COLOR: Record<string, ThemeColor> = {
+  off: "thinkingOff",
+  minimal: "thinkingMinimal",
+  low: "thinkingLow",
+  medium: "thinkingMedium",
+  high: "thinkingHigh",
+  xhigh: "thinkingXhigh",
+  max: "thinkingMax",
+};
+type RunState = "idle" | "thinking" | "working" | "done" | "error";
+
+const RAIL_WIDTH = 24;
+const SIDE_WIDTH = 32;
+const RAIL_MIN_COLS = 120;
+const SIDE_MIN_COLS = 100;
+
+const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const SPIN_MS = 160;
+/** How often http MCP servers are re-probed for the sidebar dots. */
+const MCP_PROBE_MS = 60_000;
+/** How long the floating chip expands after a session or branch change. */
+const PILL_REVEAL_MS = 4000;
+/** How often `git status` is re-read for the dirty marker on the chip. */
+const PILL_GIT_MS = 20_000;
+
+const RUN_TONE: Record<RunState, OcColor> = {
+  idle: "muted",
+  thinking: "blue",
+  working: "accent",
+  done: "green",
+  error: "red",
+};
+
+const RUN_LABEL: Record<RunState, string> = {
+  idle: "idle",
+  thinking: "thinking",
+  working: "working",
+  done: "done",
+  error: "error",
+};
+
+const CAT_LABEL: Record<RunState, string> = {
+  idle: "curl",
+  thinking: "yarn",
+  working: "laps",
+  done: "purr",
+  error: "bristle",
+};
+
+/**
+ * Layer -> palette. `fur` is the run-state tone (so the cat still reports
+ * idle/thinking/working/done/error at a glance); everything else is a fixed
+ * accent, which is what keeps the eye, the yarn and the bowl from dissolving
+ * into the silhouette.
+ */
+const CAT_TONE: Record<Exclude<CatTone, "fur">, OcColor> = {
+  ink: "accent",
+  shadow: "border",
+  prop: "gold",
+  yarn: "coral",
+  thread: "muted",
+  bowl: "violet",
+};
+
+/** Mode pill: every mode has its own background, the current one is bold. */
+function modeChip(theme: Theme, profile: TrimProfile, width = 0, active = true): string {
+  const label = modeLabel(profile).padEnd(width);
+  return theme.style(`[${label}]`, {
+    fg: INK,
+    bg: parseColor(MODE_HEX[profile]),
+    bold: active,
+  });
+}
+
+/**
+ * Panel chrome color for the input box: the neutral surface, never the warm
+ * `userMessageBg` tint that belongs to user bubbles (paper theme).
+ */
+function panelBackground(theme: Theme | undefined): Color {
+  return theme?.colors?.["toolPendingBg"] ?? parseColor("#1E1E1E");
+}
+
+type EditorArgs = ConstructorParameters<typeof CustomEditor>;
+
+/**
+ * Opencode-style input: rounded frame, a labeled top border, a `❯` prompt
+ * gutter and a running-mode label. Extends the app editor so keybindings,
+ * history, autocomplete and submit keep working.
+ */
+class BoardEditor extends CustomEditor {
+  private readonly labelOf: () => string;
+  private readonly profileOf: () => TrimProfile;
+  private readonly themeOf: () => Theme | undefined;
+  private readonly cycleMode: () => void;
+
+  constructor(
+    tui: EditorArgs[0],
+    theme: EditorArgs[1],
+    keybindings: EditorArgs[2],
+    labelOf: () => string,
+    profileOf: () => TrimProfile,
+    themeOf: () => Theme | undefined,
+    cycleMode: () => void,
+  ) {
+    super(tui, theme, keybindings);
+    this.labelOf = labelOf;
+    this.profileOf = profileOf;
+    this.themeOf = themeOf;
+    this.cycleMode = cycleMode;
+  }
+
+  handleInput(data: string): void {
+    // Tab cycles the mode even when a message is already typed; an open
+    // autocomplete menu keeps Tab for accepting its selection.
+    if (matchesKey(data, Key.tab) && !this.isShowingAutocomplete()) {
+      this.cycleMode();
+      return;
+    }
+    super.handleInput(data);
+  }
+
+  render(width: number): string[] {
+    if (width < 12) return super.render(width);
+    const total = width;
+    const inner = total - 6;
+    const base = super.render(inner);
+    if (base.length < 2) return base;
+
+    const theme = this.themeOf();
+    const modeColor = parseColor(MODE_HEX[this.profileOf()]);
+    // Chrome, not content: a paper-tinted base mixed with the mode color read
+    // as rust under green/cyan, so the input keeps the neutral surface instead.
+    const bg = mixColors(panelBackground(theme), modeColor, 0.12);
+    const tint = (text: string, bold = false): string =>
+      theme ? theme.style(text, { fg: modeColor, bg, bold }) : text;
+    const body = (text: string): string => (theme ? theme.style(text, { bg }) : text);
+
+    const auto =
+      (this as unknown as { renderedAutocompleteHeight?: number }).renderedAutocompleteHeight ?? 0;
+    const bottom = Math.max(1, base.length - 1 - auto);
+    const out: string[] = [];
+
+    const label = ` ${this.labelOf()} `;
+    const dash = Math.max(0, total - 2 - visibleWidth(label) - 1);
+    out.push(tint("╭─") + tint(label, true) + tint("─".repeat(dash) + "╮"));
+
+    for (let index = 1; index < bottom; index += 1) {
+      const prompt = index === 1 ? tint("❯ ", true) : body("  ");
+      out.push(tint("│ ") + prompt + body(base[index]) + tint(" │"));
+    }
+
+    out.push(tint("╰" + "─".repeat(Math.max(0, total - 2)) + "╯"));
+
+    for (let index = bottom + 1; index < base.length; index += 1) {
+      out.push(body(fit(base[index], total)));
+    }
+    return out;
+  }
+
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    return super.handleMouse({
+      ...event,
+      x: Math.max(0, event.x - 4),
+      width: Math.max(1, event.width - 6),
+    });
+  }
+}
 
 function safeName(value: string | undefined): string {
   const cleaned = (value ?? "diagram").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
   return cleaned || "diagram";
 }
 
-function statusLine(pi: ExtensionAPI, state: BoardState, ctx: ExtensionContext): string {
-  const parts: string[] = [];
-  if (state.enabled.status) {
-    parts.push(`scope:${scopeLabel(ctx)}`);
-    if (state.enabled.cpu) parts.push(`cpu:${readCpuLoad()}`);
-    if (state.enabled.mcp) parts.push(`mcp:${mcpServerCount(pi, ctx.cwd)}`);
-    const on = FEATURES.filter((feature) => feature.tool && featureEnabled(state, feature.id)).map(
-      (feature) => feature.id,
-    );
-    if (on.length > 0) parts.push(`on:${on.join("·")}`);
-    if (state.profile !== "off") parts.push(`trim:${state.profile}`);
-    if (state.enabled.debug) parts.push(`tools:${pi.getActiveTools().length}`);
-  }
-  return parts.length > 0 ? `board ${parts.join(" ")}` : "";
+function formatTokens(value: number): string {
+  if (!Number.isFinite(value)) return "n/a";
+  const short = (scaled: number): string => scaled.toFixed(1).replace(/\.0$/, "");
+  if (value >= 1_000_000) return `${short(value / 1_000_000)}m`;
+  if (value >= 1_000) return `${short(value / 1_000)}k`;
+  return String(Math.round(value));
+}
+
+function formatCost(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "$0";
+  if (value < 0.01) return `$${value.toFixed(4)}`;
+  return `$${value.toFixed(3)}`;
+}
+
+function formatMb(value: number | null): string {
+  if (value == null || !Number.isFinite(value)) return "n/a";
+  if (value >= 1024) return `${(value / 1024).toFixed(1)}g`;
+  return `${Math.round(value)}m`;
+}
+
+interface PillPart {
+  plain: string;
+  styled: string;
+  /** Narrow terminals drop these first, right to left. */
+  droppable: boolean;
+}
+
+/** Fixed width so the chip does not jitter while the turn timer ticks. */
+function elapsedLabel(ms: number): string {
+  const seconds = Math.max(0, ms) / 1000;
+  if (seconds < 10) return `${seconds.toFixed(1)}s`.padEnd(5);
+  if (seconds < 60) return `${Math.round(seconds)}s`.padEnd(5);
+  return `${Math.floor(seconds / 60)}m${String(Math.round(seconds % 60)).padStart(2, "0")}s`;
+}
+
+const GROUP_LABELS: Record<string, string> = {
+  f: "Context",
+  u: "Status",
+  i: "Agents",
+  w: "Web",
+  c: "Code",
+  d: "MCP",
+  p: "PlantUML",
+  t: "Trim",
+};
+
+/** Short rail captions: the rail is only `RAIL_WIDTH` columns wide. */
+const RAIL_LABELS: Record<string, string> = {
+  f: "context",
+  u: "status",
+  i: "agents",
+  w: "web",
+  c: "code",
+  d: "mcp",
+  p: "plantuml",
+  t: "trim",
+};
+
+function messageText(content: unknown): string {
+  if (typeof content === "string") return content.replace(/\s+/g, " ").trim();
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((part) => {
+      if (!part || typeof part !== "object") return "";
+      const item = part as { type?: string; text?: unknown };
+      return item.type === "text" ? String(item.text ?? "") : "";
+    })
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function flowLine(theme: Theme, current: TrimProfile): string {
+  const arrow = G.forward ? theme.style(` ${G.forward} `, { fg: CRIMSON, bold: true }) : " ";
+  const back = G.back ? theme.style(` ${G.back}`, { fg: CRIMSON, bold: true }) : "";
+  return (
+    PROFILE_ORDER.map((profile) => modeChip(theme, profile, 0, profile === current)).join(arrow) +
+    back
+  );
+}
+
+function graphLines(theme: Theme, currentMode: TrimProfile): string[] {
+  const lines: string[] = [];
+  PROFILE_ORDER.forEach((profile, index) => {
+    const current = profile === currentMode;
+    const marker = current ? theme.style(G.marker, { fg: CRIMSON, bold: true }) : " ";
+    const name = modeChip(theme, profile, 0, current);
+    const gap = " ".repeat(Math.max(0, 18 - visibleWidth(name)));
+    lines.push(` ${marker} ${name}${gap} ${theme.fg("muted", MODE_HINT[profile])}`);
+    if (index < PROFILE_ORDER.length - 1) {
+      lines.push(theme.style(`   ${G.line}`, { fg: CRIMSON }));
+      lines.push(
+        `${theme.style(`   ${G.down}`, { fg: CRIMSON })} ${theme.fg("dim", tag(G.next, "tab"))}`,
+      );
+    }
+  });
+  lines.push(theme.style(`   ${G.line}`, { fg: CRIMSON }));
+  lines.push(
+    `${theme.style(`   ${G.back}`, { fg: CRIMSON })} ${theme.fg("dim", tag(G.next, "tab back to build"))}`,
+  );
+  return lines;
 }
 
 export default function piBoard(pi: ExtensionAPI) {
   let state = loadState();
   let lastCtx: ExtensionContext | undefined;
+  let sessionCost = 0;
+  let usageSeen = 0;
+  // Current turn only: reset on `agent_start`, kept after `agent_end` so the
+  // last turn stays readable until the next one starts.
+  let turnTokens = 0;
+  let turnCost = 0;
+  let lastTurnMs = 0;
+  let branchName = "—";
+  let uiTui: TUI | undefined;
+  let uiTheme: Theme | undefined;
+  let boardEditor: BoardEditor | undefined;
+  let layoutRoot: Component | undefined;
+  let layoutColumns: Component | undefined;
+  let layoutOriginal: Component | undefined;
+  let layoutSidebar: Component | undefined;
+  let layoutRail: Component | undefined;
+  let menuVisible = true;
+  let sideVisible = true;
+  let chatVisible = true;
+  let inputUnsubscribe: (() => void) | undefined;
+  let tickTimer: ReturnType<typeof setInterval> | undefined;
+  let mcpTimer: ReturnType<typeof setInterval> | undefined;
+  let runTransient: { state: RunState; until: number } | undefined;
+  let agentActive = false;
+  let toolActive = 0;
+  let thinkingActive = false;
+  let lastUser = "";
+  let lastAssistant = "";
+  let messageCount = 0;
+  let resourceCounts = { rules: 0, skills: 0, prompts: 0 };
+  let contextProbed = false;
+  let sessionName = "";
+  let footerHidden = false;
+  let categoryCursor = 0;
+  // Floating project window (non-capturing overlay, pinned above the session).
+  let pillText = "";
+  let pillTop = "";
+  let pillBottom = "";
+  let pillWidth = 0;
+  let pillHandle: OverlayHandle | undefined;
+  let sessionRevealUntil = 0;
+  let turnStart = 0;
+  // Whole task, not one turn: starts on the user prompt, survives the internal
+  // `turn_start`/tool resets and stops on `agent_end`, then stays readable.
+  let taskStart = 0;
+  let lastTaskMs = 0;
+  let branchDirty = false;
+  let mcpAlarms = 0;
+  let gitTimer: ReturnType<typeof setInterval> | undefined;
+  const pillComponent: Component = {
+    render: () => [pillTop, pillText, pillBottom],
+    invalidate: () => {},
+  };
+
+  function updateSessionStats(ctx: ExtensionContext) {
+    try {
+      const entries = (ctx.sessionManager as { getEntries?: () => unknown[] })?.getEntries?.() ?? [];
+      if (entries.length < usageSeen) {
+        usageSeen = 0;
+        sessionCost = 0;
+        lastUser = "";
+        lastAssistant = "";
+        messageCount = 0;
+      }
+      for (let index = usageSeen; index < entries.length; index += 1) {
+        const entry = entries[index] as {
+          type?: string;
+          message?: { role?: string; content?: unknown };
+          usage?: {
+            input?: number;
+            output?: number;
+            cacheRead?: number;
+            cacheWrite?: number;
+            totalTokens?: number;
+            cost?: { total?: number };
+          };
+        };
+        const billed = Number(entry?.usage?.input ?? 0) + Number(entry?.usage?.output ?? 0);
+        const cost = Number(entry?.usage?.cost?.total ?? 0) || 0;
+        sessionCost += cost;
+        // History is replayed on session start, so only a live run feeds the
+        // turn cells; otherwise the meter opens with the whole session in it.
+        if (agentActive) {
+          turnCost += cost;
+          turnTokens += billed;
+        }
+        if (entry?.type !== "message" || !entry.message) continue;
+        const role = entry.message.role;
+        if (role !== "user" && role !== "assistant") continue;
+        messageCount += 1;
+        const text = messageText(entry.message.content);
+        if (!text) continue;
+        if (role === "user") lastUser = text;
+        else lastAssistant = text;
+      }
+      usageSeen = entries.length;
+      sessionName = ctx.sessionManager.getSessionName?.() ?? "";
+      try {
+        const options = (
+          ctx as unknown as {
+            getSystemPromptOptions?: () => {
+              contextFiles?: unknown[];
+              skills?: unknown[];
+            };
+          }
+        ).getSystemPromptOptions?.();
+        const commands = pi.getCommands() as Array<{ source?: string }>;
+        if (!contextProbed) {
+          contextProbed = true;
+          try {
+            // Same source the startup header lists: global + ancestor AGENTS.md files.
+            resourceCounts.rules = loadProjectContextFiles({
+              cwd: ctx.cwd,
+              agentDir: getAgentDir(),
+            }).length;
+          } catch {
+            resourceCounts.rules = 0;
+          }
+        }
+        // The host only fills these once a prompt was built, so the disk probe and the
+        // skill commands cover the window before the first turn.
+        const hostRules = options?.contextFiles?.length ?? 0;
+        const hostSkills = options?.skills?.length ?? 0;
+        resourceCounts = {
+          rules: hostRules > 0 ? hostRules : resourceCounts.rules,
+          skills:
+            hostSkills > 0
+              ? hostSkills
+              : commands.filter((command) => command.source === "skill").length,
+          prompts: commands.filter((command) => command.source === "prompt").length,
+        };
+      } catch {
+        // host without the resource APIs: keep the previous counts
+      }
+    } catch {
+      sessionCost = 0;
+    }
+  }
+
+  async function refreshBranch(ctx: ExtensionContext) {
+    try {
+      const [branch, status] = await Promise.all([
+        pi.exec("git", ["branch", "--show-current"], { cwd: ctx.cwd, timeout: 2000 }),
+        pi.exec("git", ["status", "--porcelain"], { cwd: ctx.cwd, timeout: 2000 }),
+      ]);
+      const next = branch.code === 0 ? branch.stdout.trim() || "detached" : "—";
+      // A checkout is a session-level change: briefly expand the chip.
+      if (branchName !== "—" && next !== branchName) revealSession(2000);
+      branchName = next;
+      branchDirty = status.code === 0 && status.stdout.trim() !== "";
+    } catch {
+      branchName = "—";
+      branchDirty = false;
+    }
+    uiTui?.requestRender();
+  }
+
+  function groupRows() {
+    return [...new Set(FEATURES.map((feature) => feature.group))].map((group) => {
+      const features = FEATURES.filter((feature) => feature.group === group);
+      const enabled = features.filter((feature) =>
+        feature.id === "trim" ? state.profile !== "off" : featureEnabled(state, feature.id),
+      ).length;
+      return {
+        group,
+        label: GROUP_LABELS[group] ?? features[0]?.groupLabel ?? group,
+        enabled,
+        total: features.length,
+      };
+    });
+  }
+
+  /** Left-panel navigation rows: the session row plus the which-key groups. */
+  function navRows() {
+    return [
+      {
+        group: "session",
+        label: "session",
+        detail: String(messageCount),
+        enabled: true,
+      },
+      ...groupRows().map((row) => ({
+        group: row.group,
+        label: RAIL_LABELS[row.group] ?? row.label.toLowerCase(),
+        detail: `${row.enabled}/${row.total}`,
+        enabled: row.enabled > 0,
+      })),
+    ];
+  }
+
+  // `PI_BOARD_STATE=idle|thinking|working|done|error` pins the activity state
+  // so the rail and hint row can be inspected without driving the agent.
+  const forcedState = process.env.PI_BOARD_STATE?.trim().toLowerCase();
+  const RUN_STATES: RunState[] = ["idle", "thinking", "working", "done", "error"];
+
+  function runState(ctx: ExtensionContext): RunState {
+    if (forcedState && RUN_STATES.includes(forcedState as RunState)) return forcedState as RunState;
+    if (runTransient && runTransient.until > Date.now()) return runTransient.state;
+    if (toolActive > 0) return "working";
+    if (!agentActive && ctx.isIdle()) return "idle";
+    if (thinkingActive) return "thinking";
+    return "working";
+  }
+
+  function setThinking(value: boolean, ctx: ExtensionContext) {
+    if (thinkingActive === value) return;
+    thinkingActive = value;
+    refresh(ctx);
+  }
+
+  /** opencode activity cell: 1-cell spinner while running, dot when quiet. */
+  function activityCell(theme: Theme, run: RunState): string {
+    if (run === "thinking" || run === "working") {
+      // Frame comes from the clock, so the rail and the sidebar never disagree.
+      const frame = SPIN[Math.floor(Date.now() / SPIN_MS) % SPIN.length];
+      return theme.style(`${frame || "*"} ${RUN_LABEL[run]}`, {
+        fg: oc(RUN_TONE[run]),
+        bold: true,
+      });
+    }
+    return theme.style(`${G.on || "*"} ${RUN_LABEL[run]}`, {
+      fg: oc(RUN_TONE[run]),
+      bold: run !== "idle",
+    });
+  }
+
+  /**
+   * Overlays other than our passive pill own the keyboard; the pill must never
+   * swallow the board's editor shortcuts (`[`, `]`, `space`, scroll keys).
+   */
+  function hasBlockingOverlay(): boolean {
+    if (!uiTui) return false;
+    const stack = (
+      uiTui as unknown as {
+        overlayStack?: Array<{ component?: Component; hidden?: boolean }>;
+      }
+    ).overlayStack;
+    if (!stack) return uiTui.hasOverlay();
+    return stack.some((entry) => !entry.hidden && entry.component !== pillComponent);
+  }
+
+  /** Expand the chip to full session details for a moment. */
+  function revealSession(ms = PILL_REVEAL_MS) {
+    sessionRevealUntil = Date.now() + ms;
+  }
+
+  /**
+   * `⌂ project · session · ◔ 92k · ↪ main* · ⚙ 2 · ⠋ 2.4s ●` — one padded line.
+   * Parts are ordered by importance and dropped right-to-left, so the project
+   * and session names survive any terminal width.
+   */
+  function pillLine(room: number): { plain: string; styled: string } {
+    const ctx = lastCtx;
+    const theme = uiTheme;
+    // Plain text when no theme is available yet; the fallback keeps the type concrete.
+    const bg = theme?.colors.userMessageBg ?? parseColor("#151515");
+    const reveal = Date.now() < sessionRevealUntil;
+    const project = ctx ? basename(ctx.cwd) || "~" : "~";
+    const name = sessionName.trim() || "untitled";
+    const run = ctx ? runState(ctx) : "idle";
+    const sep = G.dot || "·";
+    const spin = SPIN[Math.floor(Date.now() / SPIN_MS) % SPIN.length] || "*";
+    const busy = run === "thinking" || run === "working";
+
+    const paint = (text: string, fg: OcColor | Color, bold = false): string =>
+      theme ? theme.style(text, { fg: typeof fg === "string" ? oc(fg) : fg, bg, bold }) : text;
+    // Interior gaps must carry the chip background too: an unpainted space falls
+    // back to the terminal background and punches black holes into the frame.
+    const gap = paint(" ", "text");
+
+    const parts: PillPart[] = [];
+    const add = (plain: string, styled: string, droppable = true): void => {
+      parts.push({ plain, styled, droppable });
+    };
+
+    // Project and session never degrade: they are the chip's reason to exist.
+    const home = G.project || "⌂";
+    add(
+      `${home} ${project}`,
+      `${paint(home, "accent", true)}${gap}${paint(project, "text", true)}`,
+      false,
+    );
+    add(name, paint(name, run === "error" ? "red" : "muted"), false);
+
+    // Context tokens always live on the chip: the rail/sidebar hide on narrow
+    // terminals, and `context` only toggles the header/sidebar segments.
+    const usage = ctx?.getContextUsage?.();
+    if (usage?.tokens != null) {
+      const tone = ctxTone(usage);
+      const mark = G.context || "◔";
+      const share = ctxShare(usage);
+      // The chip keeps the meter short: five cells still fit next to the names.
+      const meter = reveal ? ctxMeter(usage, 5) : null;
+      const figures = reveal
+        ? `${formatTokens(usage.tokens)}/${formatTokens(compactAt(usage.contextWindow))}${
+            meter ? ` ${meter}` : ""
+          }${share == null ? "" : ` ${share}%`}`
+        : formatTokens(usage.tokens);
+      add(`${mark} ${figures}`, `${paint(mark, "accent")}${gap}${paint(figures, tone)}`);
+    }
+
+    if (reveal) {
+      add(
+        `${G.msgs || "▸"} ${messageCount} msgs`,
+        `${paint(G.msgs || "▸", "dim")}${gap}${paint(`${messageCount} msgs`, "muted")}`,
+      );
+    }
+
+    if (state.enabled.status && branchName !== "—") {
+      const label = `${branchName}${branchDirty ? "*" : ""}`;
+      add(
+        `${G.branch || "↪"} ${label}`,
+        `${paint(G.branch || "↪", "dim")}${gap}${paint(label, branchDirty ? "yellow" : "muted")}`,
+      );
+    }
+
+    if (state.enabled.status && toolActive > 0) {
+      add(
+        `${G.cog || "*"} ${String(toolActive).padEnd(2)}`,
+        `${paint(G.cog || "*", "accent")}${gap}${paint(String(toolActive), "text")}`,
+      );
+    }
+
+    if (state.enabled.status && busy && turnStart > 0) {
+      const time = elapsedLabel(Date.now() - turnStart);
+      add(`${spin} ${time}`, `${paint(spin, "accent")}${gap}${paint(time, "muted")}`);
+    }
+
+    // `Σ 12m30s` — the prompt → `agent_end` clock. Live while the agent works,
+    // muted once the task is done so the finished total stays readable.
+    const taskMs = taskStart > 0 ? Date.now() - taskStart : lastTaskMs;
+    if (state.enabled.status && taskMs > 0) {
+      const time = elapsedLabel(taskMs).trim();
+      const live = taskStart > 0;
+      add(
+        `${G.sum || "Σ"} ${time}`,
+        `${paint(G.sum || "Σ", live ? "accent" : "dim")}${gap}${paint(
+          time,
+          live ? "text" : "dim",
+        )}`,
+      );
+    }
+
+    // MCP alarms are loud on purpose: they survive the width squeeze.
+    if (state.enabled.mcp && mcpAlarms > 0) {
+      const label = `${G.mcp || "↪"} ${mcpAlarms}!`;
+      add(label, paint(label, "red", true), false);
+    }
+
+    const runGlyph = busy
+      ? spin
+      : run === "done"
+        ? G.check || "✓"
+        : run === "error"
+          ? G.cross || "×"
+          : G.off || "○";
+    add(runGlyph, paint(runGlyph, RUN_TONE[run], true), false);
+
+    const join = (list: PillPart[]): { plain: string; styled: string } => {
+      const plainSep = ` ${sep} `;
+      const styledSep = theme ? theme.style(plainSep, { fg: oc("dim"), bg }) : plainSep;
+      return {
+        plain: ` ${list.map((part) => part.plain).join(plainSep)} `,
+        styled: `${paint(" ", "text")}${list
+          .map((part, index) => `${index === 0 ? "" : styledSep}${part.styled}`)
+          .join("")}${paint(" ", "text")}`,
+      };
+    };
+
+    let kept = parts;
+    let out = join(kept);
+    while (visibleWidth(out.plain) > room) {
+      let index = -1;
+      for (let cursor = kept.length - 1; cursor >= 0; cursor -= 1) {
+        if (kept[cursor]?.droppable) {
+          index = cursor;
+          break;
+        }
+      }
+      if (index < 0) break;
+      kept = kept.filter((_, position) => position !== index);
+      out = join(kept);
+    }
+    return out;
+  }
+
+  /**
+   * Wrap the segments in a rounded, mode-colored frame. The chip is the only
+   * floating window on the board, so it keeps a border while the rail and the
+   * sidebar stay hairline-only.
+   */
+  function pillFrame(
+    plain: string,
+    styled: string,
+    room: number,
+  ): { top: string; content: string; bottom: string; width: number } {
+    const theme = uiTheme;
+    const bg = theme?.colors.userMessageBg ?? parseColor("#151515");
+    const color = parseColor(MODE_HEX[state.profile]);
+    const paint = (text: string, fg: Color): string =>
+      theme ? theme.style(text, { fg, bg }) : text;
+    const inner = Math.min(Math.max(2, room - 2), Math.max(2, visibleWidth(plain)));
+    // The ellipsis is painted too: truncateToWidth appends it after a reset, so a
+    // bare "…" would land on the terminal background as a black cell.
+    const body =
+      visibleWidth(plain) > inner
+        ? truncateToWidth(styled, inner, paint("…", oc("dim")), true)
+        : styled;
+    const fill = Math.max(0, inner - visibleWidth(body));
+    const pad = theme ? theme.style(" ".repeat(fill), { bg }) : " ".repeat(fill);
+    const bar = paint("│", color);
+    return {
+      top: paint(`╭${"─".repeat(inner)}╮`, color),
+      content: `${bar}${body}${pad}${bar}`,
+      bottom: paint(`╰${"─".repeat(inner)}╯`, color),
+      width: inner + 2,
+    };
+  }
+
+  /**
+   * Pin the project name above the session: a non-capturing overlay anchored
+   * top-center, so typing keeps going to the editor and the chip stays visible
+   * while the chat scrolls or the rail/sidebar hide on a narrow terminal.
+   */
+  function syncProjectPill() {
+    if (!uiTui || !lastCtx || lastCtx.mode !== "tui") return;
+    // Only the three-column fullscreen layout has a stable top row to pin against.
+    if (!isViewportTUI(uiTui) || uiTui.mode !== "fullscreen") return;
+    const columns = uiTui.terminal.columns;
+    // Keep the chip inside the chat column so it never covers rail or sidebar.
+    const reserved =
+      (chatVisible && columns >= RAIL_MIN_COLS ? RAIL_WIDTH : 0) +
+      (sideVisible && columns >= SIDE_MIN_COLS ? SIDE_WIDTH : 0);
+    const room = Math.max(12, columns - reserved - 2);
+    // Two columns of the room belong to the frame, the rest to the segments.
+    const { plain, styled } = pillLine(room - 2);
+    const frame = pillFrame(plain, styled, room);
+    pillTop = frame.top;
+    pillText = frame.content;
+    pillBottom = frame.bottom;
+    const width = frame.width;
+    const resized = width !== pillWidth;
+    pillWidth = width;
+    if (!pillHandle || resized) {
+      pillHandle?.hide();
+      pillHandle = uiTui.showOverlay(pillComponent, {
+        nonCapturing: true,
+        anchor: "top-center",
+        width,
+        margin: { top: 0 },
+        visible: (termWidth, termHeight) => termWidth >= 60 && termHeight >= 16,
+      });
+    }
+    // Dialogs and pickers draw above the chip; hiding it keeps them readable.
+    pillHandle.setHidden(hasBlockingOverlay());
+  }
+
+  /** Left rail: opencode-style vertical tabs (nVim which-key groups) + run state. */
+  function railRender(theme: Theme, width: number, ctx: ExtensionContext): string[] {
+    const run = runState(ctx);
+    const inner = Math.max(1, width - 1);
+    const gutter = theme.style("│", { fg: oc("border") });
+    const lines: string[] = [];
+    const push = (value: string) => lines.push(fit(value, inner));
+
+    push(` ${activityCell(theme, run)}`);
+    push(heading(theme, "", inner));
+    const nav = navRows();
+    categoryCursor = Math.min(Math.max(categoryCursor, 0), nav.length - 1);
+    nav.forEach((row, index) => {
+      push(
+        railRow(
+          theme,
+          {
+            index: String(index + 1),
+            label: row.label,
+            detail: row.detail,
+            enabled: row.enabled,
+            active: index === categoryCursor,
+          },
+          inner,
+        ),
+      );
+    });
+    push(heading(theme, "", inner));
+    push(` ${modeChip(theme, state.profile)}`);
+
+    const center = (value: string): string => {
+      const clipped = truncateToWidth(value, inner, "…");
+      const pad = Math.max(0, Math.floor((inner - visibleWidth(clipped)) / 2));
+      return " ".repeat(pad) + clipped;
+    };
+    const rows = uiTui?.terminal.rows ?? 0;
+    const cat = catFrameRich(run, Math.floor(Date.now() / SPIN_MS));
+    const catRows = cat.lines.length + 2;
+    if (rows > 0 && rows - 1 - lines.length >= catRows) {
+      while (lines.length < rows - 1 - catRows) push("");
+      push("");
+      // Group runs of equal tone into styled spans: eyes, props, yarn and the
+      // floor shadow ride on top of the run-state fur tone.
+      const paint = (tone: CatTone): OcColor => (tone === "fur" ? RUN_TONE[run] : CAT_TONE[tone]);
+      cat.lines.forEach((line, index) => {
+        const tones = cat.tones[index] ?? [];
+        let out = "";
+        let start = 0;
+        for (let col = 1; col <= line.length; col += 1) {
+          const current = tones[col - 1] ?? "fur";
+          if (col < line.length && (tones[col] ?? "fur") === current) continue;
+          out += theme.style(line.slice(start, col), { fg: oc(paint(current)) });
+          start = col;
+        }
+        push(center(out));
+      });
+      push(center(theme.style(`cat ${CAT_LABEL[run]}`, { fg: oc("muted") })));
+    }
+    if (rows > 0) while (lines.length < rows - 1) push("");
+    return lines.map((line) => `${fit(line, inner)}${gutter}`);
+  }
+
+  /** Probe http MCP servers so the sidebar can tell green from red. */
+  async function refreshMcp(ctx: ExtensionContext): Promise<void> {
+    try {
+      await probeMcpServers(mcpServerInfos(pi, ctx.cwd));
+      // Read the states back after the probe: `mcpServerInfos` snapshots them.
+      mcpAlarms = mcpServerInfos(pi, ctx.cwd).filter(
+        (server) => server.state === "failed",
+      ).length;
+    } catch {
+      // a failed probe leaves the previous state in place
+    }
+    uiTui?.requestRender();
+  }
+
+  /** Right sidebar: flat sections, hairline rules, no frames. */
+  function sidebarRender(theme: Theme, width: number, ctx: ExtensionContext): string[] {
+    const inner = Math.max(1, width - 1);
+    const gutter = theme.style("│", { fg: oc("border") });
+    const lines: string[] = [];
+    const push = (value: string) => lines.push(fit(` ${value}`, inner));
+    const rule = () => lines.push(fit(heading(theme, "", inner - 1), inner));
+    const cell = Math.max(1, inner - 1);
+
+    const run = runState(ctx);
+    const usage = ctx.getContextUsage();
+    const pct = ctxShare(usage);
+    const used =
+      usage?.tokens == null
+        ? "n/a"
+        : `${formatTokens(usage.tokens)}/${formatTokens(compactAt(usage.contextWindow))}`;
+    const ctxColor = ctxTone(usage);
+    const model =
+      (ctx.model as { name?: string } | undefined)?.name ??
+      (ctx.model as { id?: string } | undefined)?.id ??
+      "model?";
+    const thinking = pi.getThinkingLevel?.() ?? "off";
+    const thinkingTone =
+      theme.colors[
+        thinking === "off" || thinking === "minimal"
+          ? "muted"
+          : THINKING_COLOR[thinking] ?? "muted"
+      ];
+    const mcpInfos = mcpServerInfos(pi, ctx.cwd);
+
+    const queued = ctx.hasPendingMessages();
+    push(
+      `${activityCell(theme, run)}${
+        queued ? ` ${theme.style(`${G.bullet || ">"} queued`, { fg: oc("yellow") })}` : ""
+      }`,
+    );
+    rule();
+
+    push(heading(theme, "session", inner - 1));
+    push(
+      truncateToWidth(
+        `${theme.style("mode".padEnd(7), { fg: oc("muted") })} ${modeChip(theme, state.profile)}`,
+        cell,
+        "…",
+        true,
+      ),
+    );
+    push(kv(theme, "model", model, undefined, cell));
+    push(kv(theme, "branch", branchDirty ? `${branchName}*` : branchName, undefined, cell));
+    // The project name moved to the floating chip; keep the config scope visible here.
+    push(kv(theme, "scope", scopeLabel(ctx), undefined, cell));
+    push(kv(theme, "msgs", String(messageCount), undefined, cell));
+    rule();
+
+    push(heading(theme, "usage", inner - 1));
+    push(
+      kv(theme, "ctx", `${used}${pct == null ? "" : ` ${Math.round(pct)}%`}`, ctxColor, cell),
+    );
+    push(kv(theme, "cost", formatCost(sessionCost), undefined, cell));
+    const turnMs = turnStart > 0 ? Date.now() - turnStart : lastTurnMs;
+    const turnText =
+      turnTokens > 0 || turnCost > 0
+        ? `${formatTokens(turnTokens)} ${formatCost(turnCost)}${
+            turnMs > 0 ? ` ${elapsedLabel(turnMs).trim()}` : ""
+          }`
+        : "—";
+    push(kv(theme, "turn", turnText, undefined, cell));
+    const taskMs = taskStart > 0 ? Date.now() - taskStart : lastTaskMs;
+    push(
+      kv(
+        theme,
+        "task",
+        taskMs > 0 ? elapsedLabel(taskMs).trim() : "—",
+        taskStart > 0 ? oc("accent") : undefined,
+        cell,
+      ),
+    );
+    push(
+      kv(
+        theme,
+        "cpu",
+        state.enabled.cpu ? readCpuLoad() : "off",
+        state.enabled.cpu ? undefined : oc("dim"),
+        cell,
+      ),
+    );
+    const ram = readRam();
+    const ramOn = state.enabled.ram;
+    const ramTone =
+      !ramOn || ram.percent == null
+        ? oc(ramOn ? "muted" : "dim")
+        : ram.percent >= 90
+          ? oc("red")
+          : ram.percent >= 70
+            ? oc("yellow")
+            : oc("text");
+    const ramText =
+      !ramOn
+        ? "off"
+        : ram.percent == null || ram.usedGb == null || ram.totalGb == null
+          ? "n/a"
+          : `pi ${formatMb(ram.selfMb)} ${ram.usedGb.toFixed(1)}/${ram.totalGb.toFixed(
+              1,
+            )}g ${Math.round(ram.percent)}%`;
+    push(kv(theme, "ram", ramText, ramTone, cell));
+    push(kv(theme, "tools", String(pi.getActiveTools().length), undefined, cell));
+    push(kv(theme, "think", thinking, thinkingTone, cell));
+    rule();
+
+    push(heading(theme, `mcp · ${mcpInfos.length}`, inner - 1));
+    if (mcpInfos.length === 0) push(theme.style("none", { fg: oc("muted") }));
+    for (const server of mcpInfos.slice(0, 4)) {
+      const tone: OcColor =
+        server.state === "connected"
+          ? "green"
+          : server.state === "failed"
+            ? "red"
+            : server.state === "needs-auth"
+              ? "yellow"
+              : "muted";
+      const note =
+        server.detail ?? (server.state === "connected" ? server.exposure : server.state);
+      push(
+        `${dot(theme, server.state !== "unknown", tone)} ${theme.fg(
+          "text",
+          server.name,
+        )} ${theme.style(note, { fg: oc(tone) })}`,
+      );
+    }
+    if (mcpInfos.length > 4) push(theme.style(`+${mcpInfos.length - 4} more`, { fg: oc("muted") }));
+    rule();
+
+    push(heading(theme, "last", inner - 1));
+    push(
+      theme.style(`you ${truncateToWidth(lastUser || "—", Math.max(1, inner - 5), "…")}`, {
+        fg: oc("muted"),
+      }),
+    );
+    push(
+      theme.style(`ai  ${truncateToWidth(lastAssistant || "—", Math.max(1, inner - 5), "…")}`, {
+        fg: oc("dim"),
+      }),
+    );
+
+    return lines.map((line) => `${gutter}${line}`);
+  }
+  function findOriginal(node: Component): Component {
+    const tagged = node as { __piBoardNode?: string; children?: Component[] };
+    if (tagged.__piBoardNode === "columns") {
+      const children = tagged.children ?? [];
+      return (
+        children.find((child) => (child as { __piBoardOriginal?: boolean }).__piBoardOriginal) ??
+        children.find((child) => !(child as { __piBoardBar?: boolean }).__piBoardBar) ??
+        node
+      );
+    }
+    return node;
+  }
+
+  function applyFullscreenLayout() {
+    if (!uiTui || !isViewportTUI(uiTui) || uiTui.mode !== "fullscreen") return;
+    const internals = uiTui as unknown as {
+      layoutRoot?: Component;
+    };
+
+    if (!layoutOriginal) {
+      const current = internals.layoutRoot;
+      if (!current) return;
+      layoutOriginal = findOriginal(current);
+      (layoutOriginal as { __piBoardOriginal?: boolean }).__piBoardOriginal = true;
+    }
+
+    if (!layoutRail) {
+      layoutRail = {
+        render: (width: number) => (lastCtx && uiTheme ? railRender(uiTheme, width, lastCtx) : []),
+        invalidate: () => {},
+      };
+    }
+    if (!layoutSidebar) {
+      layoutSidebar = {
+        render: (width: number) =>
+          lastCtx && uiTheme ? sidebarRender(uiTheme, width, lastCtx) : [],
+        invalidate: () => {},
+      };
+    }
+
+    if (!layoutColumns) {
+      (layoutRail as { __piBoardBar?: boolean }).__piBoardBar = true;
+      (layoutSidebar as { __piBoardBar?: boolean }).__piBoardBar = true;
+      layoutColumns = new HStack(
+        [
+          {
+            component: layoutRail,
+            basis: RAIL_WIDTH,
+            grow: 0,
+            shrink: 0,
+            visible: (viewport) =>
+              chatVisible && viewport.width >= RAIL_MIN_COLS && viewport.height >= 30,
+          },
+          { component: layoutOriginal, basis: 0, grow: 1, shrink: 1, minSize: 1 },
+          {
+            component: layoutSidebar,
+            basis: SIDE_WIDTH,
+            grow: 0,
+            shrink: 0,
+            visible: (viewport) =>
+              sideVisible && viewport.width >= SIDE_MIN_COLS && viewport.height >= 28,
+          },
+        ],
+        { align: "stretch" },
+      );
+      (layoutColumns as { __piBoardNode?: string }).__piBoardNode = "columns";
+    }
+
+    layoutRoot = layoutColumns;
+    uiTui.setLayoutRoot(layoutRoot);
+  }
+  type ScrollableViewport = TUI & {
+    scrollBy?: (lines: number) => void;
+    scrollToTop?: () => void;
+    scrollToBottom?: () => void;
+  };
+
+  function chatScroll(lines: number) {
+    const view = uiTui as ScrollableViewport | undefined;
+    view?.scrollBy?.(lines);
+    uiTui?.requestRender();
+  }
+
+  function chatScrollTop() {
+    (uiTui as ScrollableViewport | undefined)?.scrollToTop?.();
+    uiTui?.requestRender();
+  }
+
+  function chatScrollBottom() {
+    (uiTui as ScrollableViewport | undefined)?.scrollToBottom?.();
+    uiTui?.requestRender();
+  }
+
+  function halfPage(): number {
+    return Math.max(1, Math.floor((uiTui?.terminal.rows ?? 24) / 2));
+  }
+
+  function pageSize(): number {
+    return Math.max(1, (uiTui?.terminal.rows ?? 24) - 4);
+  }
+
+  function hideFooter(ctx: ExtensionContext) {
+    if (footerHidden) return;
+    if (!ctx.hasUI || ctx.mode !== "tui") return;
+    ctx.ui.setFooter(() => ({ render: () => [], invalidate: () => {} }));
+    footerHidden = true;
+  }
+
+  function applyPanels(ctx: ExtensionContext) {
+    if (!ctx.hasUI || ctx.mode !== "tui") return;
+
+    ctx.ui.setWidget(
+      "pi-board-probe",
+      (tui, theme) => {
+        uiTui = tui;
+        uiTheme = theme;
+        return { render: () => [], invalidate: () => {} };
+      },
+      { placement: "belowEditor" },
+    );
+
+    ctx.ui.setWidget("pi-board-menu", undefined);
+    ctx.ui.setWidget("pi-board-status", undefined);
+    ctx.ui.setWidget("pi-board-chat-status", undefined);
+
+    if (!menuVisible) {
+      ctx.ui.setWidget("pi-board-hints", undefined);
+    } else {
+      ctx.ui.setWidget(
+        "pi-board-hints",
+        (tui, theme) => {
+          uiTui = uiTui ?? tui;
+          return {
+            render(width: number) {
+              const run = lastCtx ? runState(lastCtx) : "idle";
+              const busy = run === "thinking" || run === "working";
+              const hints: Hint[] = busy
+                ? [
+                    { key: "esc", label: "stop" },
+                    { key: "ctrl+o", label: "expand" },
+                    { key: "ctrl+space", label: "cmds" },
+                  ]
+                : [
+                    { key: "space", label: "leader" },
+                    { key: "[ ]", label: "category" },
+                    { key: G.enter || "enter", label: "send" },
+                    { key: G.next || "tab", label: modeLabel(state.profile) },
+                    { key: "ctrl+space", label: "cmds" },
+                  ];
+              return [hintRow(theme, width, hints)];
+            },
+            invalidate: () => {},
+          };
+        },
+        { placement: "belowEditor" },
+      );
+    }
+
+    if (uiTui && isViewportTUI(uiTui) && uiTui.mode === "fullscreen") {
+      applyFullscreenLayout();
+      uiTui.requestRender();
+    }
+  }
+
+  async function toggleSidebar(
+    ctx: ExtensionContext,
+    action: "toggle" | "show" | "hide" = "toggle",
+  ) {
+    if (!ctx.hasUI || ctx.mode !== "tui") {
+      ctx.ui.notify("info panel requires TUI mode", "warning");
+      return;
+    }
+    if (action === "show") sideVisible = true;
+    else if (action === "hide") sideVisible = false;
+    else sideVisible = !sideVisible;
+    applyPanels(ctx);
+  }
+
+  async function toggleChat(
+    ctx: ExtensionContext,
+    action: "toggle" | "show" | "hide" = "toggle",
+  ) {
+    if (!ctx.hasUI || ctx.mode !== "tui") {
+      ctx.ui.notify("chat panel requires TUI mode", "warning");
+      return;
+    }
+    if (action === "show") chatVisible = true;
+    else if (action === "hide") chatVisible = false;
+    else chatVisible = !chatVisible;
+    applyPanels(ctx);
+  }
+
+  async function toggleMenu(
+    ctx: ExtensionContext,
+    action: "toggle" | "show" | "hide" = "toggle",
+  ) {
+    if (!ctx.hasUI || ctx.mode !== "tui") {
+      ctx.ui.notify("KEYS section requires TUI mode", "warning");
+      return;
+    }
+    if (action === "show") menuVisible = true;
+    else if (action === "hide") menuVisible = false;
+    else menuVisible = !menuVisible;
+    applyPanels(ctx);
+  }
 
   function refresh(ctx: ExtensionContext) {
     lastCtx = ctx;
     if (!ctx.hasUI) return;
-    const line = statusLine(pi, state, ctx);
-    ctx.ui.setStatus("pi-board", line || undefined);
+    updateSessionStats(ctx);
+    hideFooter(ctx);
 
-    if (state.enabled.context) {
-      const usage = ctx.getContextUsage();
-      const tokens = usage?.tokens;
-      ctx.ui.setWidget(
-        "pi-board-context",
-        [tokens == null ? "ctx n/a" : `ctx ${tokens.toLocaleString()} tok`],
-        { placement: "belowEditor" },
-      );
-    } else {
-      ctx.ui.setWidget("pi-board-context", undefined);
+    if (!uiTui) {
+      applyPanels(ctx);
+    } else if (isViewportTUI(uiTui) && uiTui.mode === "fullscreen") {
+      applyFullscreenLayout();
     }
+    syncProjectPill();
+    uiTui?.requestRender();
   }
 
   function apply(ctx: ExtensionContext) {
@@ -91,7 +1309,350 @@ export default function piBoard(pi: ExtensionAPI) {
     state.profile = PROFILE_ORDER[(index + 1) % PROFILE_ORDER.length];
     state.enabled.trim = state.profile !== "off";
     apply(ctx);
-    if (ctx.hasUI) ctx.ui.notify(`trim profile: ${state.profile}`, "info");
+    if (ctx.hasUI) {
+      ctx.ui.notify(`mode: ${modeLabel(state.profile)} (${state.profile})`, "info");
+    }
+  }
+
+  function setMode(ctx: ExtensionContext, value: string): boolean {
+    const normalized = value.trim().toLowerCase();
+    if (!normalized || normalized === "next" || normalized === "cycle") {
+      cycleProfile(ctx);
+      return true;
+    }
+    const map: Record<string, TrimProfile> = {
+      build: "off",
+      off: "off",
+      strict: "strict",
+      read: "read",
+      plan: "plan",
+      planning: "plan",
+    };
+    const profile = map[normalized];
+    if (!profile) return false;
+    state.profile = profile;
+    state.enabled.trim = profile !== "off";
+    apply(ctx);
+    if (ctx.hasUI) {
+      ctx.ui.notify(`mode: ${modeLabel(profile)} (${profile})`, "info");
+    }
+    return true;
+  }
+
+  async function pickMode(ctx: ExtensionContext): Promise<void> {
+    if (ctx.mode !== "tui") {
+      cycleProfile(ctx);
+      return;
+    }
+    const picked = await ctx.ui.custom<TrimProfile | undefined>(
+      (tui, theme, _keybindings, done) => {
+        let cursor = PROFILE_ORDER.indexOf(state.profile);
+        let cachedWidth: number | undefined;
+        let cachedLines: string[] | undefined;
+        const invalidate = () => {
+          cachedWidth = undefined;
+          cachedLines = undefined;
+        };
+        const render = (width: number): string[] => {
+          if (cachedLines && cachedWidth === width) return cachedLines;
+          const lines: string[] = [];
+          lines.push(accent(theme, `${tag(G.flow, "MODE")} · transition graph`));
+          lines.push(flowLine(theme, state.profile));
+          lines.push("");
+          PROFILE_ORDER.forEach((profile, index) => {
+            const selected = index === cursor;
+            const marker = cursorMark(theme, selected);
+            const name = modeChip(theme, profile, 0, profile === state.profile);
+            const gap = " ".repeat(Math.max(0, 10 - visibleWidth(name)));
+            const hint = selected
+              ? theme.style(MODE_HINT[profile], { fg: CRIMSON, bold: true })
+              : theme.fg("muted", MODE_HINT[profile]);
+            lines.push(`${marker}${name}${gap} ${hint}`);
+          });
+          lines.push("");
+          lines.push(theme.fg("dim", `${G.up && G.down ? `${G.up}${G.down}` : "j/k"} move · ${G.enter || "enter"} apply · esc cancel`));
+          cachedWidth = width;
+          cachedLines = cardLines(theme, width, lines);
+          return cachedLines;
+        };
+        return {
+          render,
+          handleInput(data: string) {
+            if (matchesKey(data, Key.escape) || matchesKey(data, "q")) {
+              done(undefined);
+              return;
+            }
+            if (matchesKey(data, Key.up) || matchesKey(data, "k")) {
+              cursor = (cursor - 1 + PROFILE_ORDER.length) % PROFILE_ORDER.length;
+              invalidate();
+              tui.requestRender();
+              return;
+            }
+            if (matchesKey(data, Key.down) || matchesKey(data, "j")) {
+              cursor = (cursor + 1) % PROFILE_ORDER.length;
+              invalidate();
+              tui.requestRender();
+              return;
+            }
+            if (matchesKey(data, Key.enter) || matchesKey(data, Key.space)) {
+              done(PROFILE_ORDER[cursor]);
+            }
+          },
+          invalidate,
+        };
+      },
+      {
+        overlay: true,
+        overlayOptions: { anchor: "center", width: "60%", maxHeight: "60%" },
+        blocked: { kind: "question", message: "pick a mode" },
+      },
+    );
+    if (!picked) return;
+    state.profile = picked;
+    state.enabled.trim = picked !== "off";
+    apply(ctx);
+    if (ctx.hasUI) {
+      ctx.ui.notify(`mode: ${modeLabel(picked)} (${picked})`, "info");
+    }
+  }
+
+  /** Footer actions next to the answer options, opencode style. */
+  const ASK_ACTIONS = ["submit", "write", "cancel"] as const;
+
+  async function askQuestion(
+    ctx: ExtensionContext,
+    question: string,
+    options: string[],
+  ): Promise<string | undefined> {
+    if (options.length === 0) return undefined;
+    if (ctx.mode !== "tui") {
+      return ctx.hasUI ? ctx.ui.select(question, options) : undefined;
+    }
+    return ctx.ui.custom<string | undefined>(
+      (tui, theme, _keybindings, done) => {
+        // One vertical ring: the options first, then submit / write / cancel.
+        const rows = options.length + ASK_ACTIONS.length;
+        let cursor = 0;
+        let chosen = 0;
+        let writing = false;
+        let draft = "";
+        let note = "";
+        let cachedWidth: number | undefined;
+        let cachedLines: string[] | undefined;
+        const invalidate = () => {
+          cachedWidth = undefined;
+          cachedLines = undefined;
+        };
+        const repaint = () => {
+          invalidate();
+          tui.requestRender();
+        };
+        const actionIndex = (): number => cursor - options.length;
+        const moveTo = (next: number) => {
+          cursor = (next + rows) % rows;
+          if (cursor < options.length) chosen = cursor;
+          repaint();
+        };
+        /** Selected option plus the free-form note, if one was written. */
+        const answer = (): string => {
+          const pick = options[chosen] ?? options[0] ?? "";
+          const extra = note.trim();
+          return extra ? `${pick}\n\nuser notes: ${extra}` : pick;
+        };
+        const runAction = (action: string) => {
+          if (action === "write") {
+            writing = true;
+            draft = note;
+            repaint();
+            return;
+          }
+          if (action === "submit") {
+            done(answer());
+            return;
+          }
+          done(undefined);
+        };
+        const render = (width: number): string[] => {
+          if (cachedLines && cachedWidth === width) return cachedLines;
+          const lines: string[] = [];
+          lines.push(accent(theme, tag(G.menu, "QUESTION")));
+          lines.push(theme.fg("text", question));
+          lines.push("");
+          const onActions = !writing && cursor >= options.length;
+          options.forEach((option, index) => {
+            const selected = !writing && index === cursor;
+            const kept = onActions && index === chosen;
+            const marker = cursorMark(theme, selected);
+            const mark = kept ? `${theme.fg("success", G.check || "*")} ` : "  ";
+            const label = selected
+              ? theme.style(`${index + 1}. ${option}`, { fg: INK, bg: CRIMSON, bold: true })
+              : theme.fg("text", `${index + 1}. ${option}`);
+            lines.push(`${marker}${mark}${label}`);
+          });
+          if (note.trim() && !writing) {
+            lines.push(theme.fg("muted", `  ${G.bullet || "-"} note: ${note.trim()}`));
+          }
+          if (writing) {
+            lines.push(
+              `${cursorMark(theme, true)}${theme.fg("text", draft)}${theme.style("▏", {
+                fg: oc("accent"),
+              })}`,
+            );
+          }
+          lines.push("");
+          const chips = ASK_ACTIONS.map((action, index) => {
+            const focused = !writing && actionIndex() === index;
+            return focused
+              ? theme.style(` ${action} `, { fg: INK, bg: CRIMSON, bold: true })
+              : theme.style(` ${action} `, { fg: oc("muted") });
+          });
+          lines.push(` ${chips.join(" ")}`);
+          lines.push("");
+          lines.push(
+            theme.fg(
+              "dim",
+              writing
+                ? `${G.enter || "enter"} attach note · esc back`
+                : `${G.up && G.down ? `${G.up}${G.down}` : "j/k"} move · ${
+                    G.enter || "enter"
+                  } run · 1-9 pick · w write · esc cancel`,
+            ),
+          );
+          cachedWidth = width;
+          cachedLines = cardLines(theme, width, lines);
+          return cachedLines;
+        };
+        return {
+          render,
+          handleInput(data: string) {
+            if (writing) {
+              if (matchesKey(data, Key.escape)) {
+                writing = false;
+                draft = "";
+                repaint();
+                return;
+              }
+              if (matchesKey(data, Key.enter)) {
+                // Empty input just goes back to the list, it never submits.
+                note = draft;
+                draft = "";
+                writing = false;
+                repaint();
+                return;
+              }
+              if (matchesKey(data, Key.backspace) || matchesKey(data, "ctrl+h")) {
+                draft = draft.slice(0, -1);
+                repaint();
+                return;
+              }
+              if (data.length === 1 && data >= " ") {
+                draft += data;
+                repaint();
+              }
+              return;
+            }
+            if (matchesKey(data, Key.escape) || data === "q") {
+              done(undefined);
+              return;
+            }
+            if (matchesKey(data, Key.up) || data === "k") {
+              moveTo(cursor - 1);
+              return;
+            }
+            if (matchesKey(data, Key.down) || data === "j") {
+              moveTo(cursor + 1);
+              return;
+            }
+            if (data === "w" || data === "s" || data === "c") {
+              runAction(data === "w" ? "write" : data === "s" ? "submit" : "cancel");
+              return;
+            }
+            if (matchesKey(data, Key.enter) || matchesKey(data, Key.space)) {
+              if (cursor < options.length) {
+                chosen = cursor;
+                done(answer());
+                return;
+              }
+              runAction(ASK_ACTIONS[actionIndex()] ?? "cancel");
+              return;
+            }
+            const digit = /^([1-9])$/.exec(data);
+            if (digit) {
+              const index = Number(digit[1]) - 1;
+              if (index < options.length) {
+                chosen = index;
+                done(answer());
+              }
+            }
+          },
+          invalidate,
+        };
+      },
+      {
+        overlay: true,
+        overlayOptions: { anchor: "center", width: "64%", maxHeight: "60%" },
+        blocked: { kind: "question", message: "choose an answer" },
+      },
+    );
+  }
+
+  async function showGraph(ctx: ExtensionContext): Promise<void> {
+    if (ctx.mode !== "tui") return;
+    await ctx.ui.custom<void>(
+      (tui, theme, _keybindings, done) => {
+        let cachedWidth: number | undefined;
+        let cachedLines: string[] | undefined;
+        const invalidate = () => {
+          cachedWidth = undefined;
+          cachedLines = undefined;
+        };
+        const render = (width: number): string[] => {
+          if (cachedLines && cachedWidth === width) return cachedLines;
+          const lines: string[] = [];
+          lines.push(accent(theme, `${tag(G.flow, "MODE")} · transition graph`));
+          lines.push(theme.fg("dim", "1-4 pick · tab next · esc close"));
+          lines.push("");
+          lines.push(...graphLines(theme, state.profile));
+          lines.push("");
+          lines.push(
+            `${theme.fg("muted", "allowlist")} ${theme.fg("text", MODE_HINT[state.profile])}`,
+          );
+          cachedWidth = width;
+          cachedLines = cardLines(theme, width, lines);
+          return cachedLines;
+        };
+        return {
+          render,
+          handleInput(data: string) {
+            if (matchesKey(data, Key.escape) || matchesKey(data, "q")) {
+              done();
+              return;
+            }
+            if (data === "\t") {
+              cycleProfile(ctx);
+              invalidate();
+              tui.requestRender();
+              return;
+            }
+            const digit = /^([1-4])$/.exec(data);
+            if (digit) {
+              const profile = PROFILE_ORDER[Number(digit[1]) - 1];
+              state.profile = profile;
+              state.enabled.trim = profile !== "off";
+              apply(ctx);
+              invalidate();
+              tui.requestRender();
+            }
+          },
+          invalidate,
+        };
+      },
+      {
+        overlay: true,
+        overlayOptions: { anchor: "center", width: "56%", maxHeight: "70%" },
+        blocked: { kind: "question", message: "mode graph" },
+      },
+    );
   }
 
   function summary(ctx: ExtensionContext): string {
@@ -101,144 +1662,644 @@ export default function piBoard(pi: ExtensionAPI) {
     return [
       `scope: ${scopeLabel(ctx)}`,
       `enabled: ${enabled || "none"}`,
-      `trim: ${state.profile}`,
+      `mode: ${modeLabel(state.profile)} (${state.profile})`,
       `cpu: ${readCpuLoad()}`,
       `mcp: ${mcpServerCount(pi, ctx.cwd)}`,
       "docs: docs/board.puml",
     ].join(" · ");
   }
 
-  async function showPanel(ctx: ExtensionContext, group?: string): Promise<void> {
+  function centerLine(value: string, width: number): string {
+    if (!value.trim()) return "";
+    const clipped = truncateToWidth(value, Math.max(1, width), "…");
+    const pad = Math.max(0, Math.floor((width - visibleWidth(clipped)) / 2));
+    return " ".repeat(pad) + clipped;
+  }
+
+  /** Centered startup card above the chat: session, context, mode flow, model, project, keys. */
+  function headerLines(theme: Theme, width: number, ctx: ExtensionContext): string[] {
+    const model =
+      (ctx.model as { name?: string } | undefined)?.name ??
+      (ctx.model as { id?: string } | undefined)?.id ??
+      "model?";
+    const rule = theme.style("─".repeat(Math.max(8, Math.min(46, width - 8))), {
+      fg: oc("border"),
+    });
+    const item = (glyph: string, label: string, value: string): string =>
+      `${theme.style(glyph, { fg: oc("accent") })} ${theme.style(label.padEnd(7), {
+        fg: oc("muted"),
+      })} ${value}`;
+
+    const usage = ctx.getContextUsage?.();
+    const pct = ctxShare(usage);
+    const used =
+      usage?.tokens == null
+        ? "n/a"
+        : `${formatTokens(usage.tokens)}/${formatTokens(compactAt(usage.contextWindow))}`;
+    const ctxColor = ctxTone(usage);
+    const meter = ctxMeter(usage, 8);
+    const tools = pi.getActiveTools().length;
+    const contextValue = [
+      `${theme.style(used, { fg: ctxColor })}${
+        pct == null ? "" : ` ${theme.style(`${Math.round(pct)}%`, { fg: ctxColor })}`
+      }${meter ? ` ${theme.style(meter, { fg: ctxColor })}` : ""}`,
+      theme.fg(
+        "muted",
+        `rules ${resourceCounts.rules} · skills ${resourceCounts.skills} · prompts ${resourceCounts.prompts} · tools ${tools}`,
+      ),
+    ].join(" ");
+    const session = sessionName.trim();
+    const sessionValue = session
+      ? `${theme.fg("text", session)} ${theme.fg("muted", `${messageCount} msgs`)}`
+      : theme.fg("muted", `untitled ${G.dot || "·"} ${messageCount} msgs`);
+
+    const lines = [
+      "",
+      accent(theme, `${G.cog || "*"} qFioofa pi ${G.cog || "*"}`),
+      item(G.msgs || "▸", "session", sessionValue),
+      rule,
+      theme.fg("dim", "mode · tab to cycle"),
+      flowLine(theme, state.profile),
+      "",
+      item(G.context || "*", "context", contextValue),
+      item(G.model || "@", "model", theme.fg("text", model)),
+      item(
+        G.project || "~",
+        "project",
+        `${theme.fg("text", basename(ctx.cwd) || "~")} ${theme.fg("muted", branchName)}`,
+      ),
+      item(
+        G.branch || ">",
+        "scope",
+        `${theme.fg("text", scopeLabel(ctx))} ${theme.fg("muted", `mcp ${mcpServerCount(pi, ctx.cwd)}`)}`,
+      ),
+      item(
+        G.quick || "*",
+        "keys",
+        theme.fg("muted", "space leader · [ ] category · ctrl+space cmds"),
+      ),
+      item(
+        G.categories || "=",
+        "agents",
+        theme.fg("muted", "/parallel · /workflows · /orchestrate"),
+      ),
+    ];
+    return lines.map((line) => centerLine(line, width));
+  }
+
+  interface PaletteItem {
+    label: string;
+    group: string;
+    hint?: string;
+    run: (ctx: ExtensionContext) => void | Promise<void>;
+  }
+
+  function paletteItems(): PaletteItem[] {
+    const tools: PaletteItem[] = FEATURES.map((feature) => {
+      const on = feature.id === "trim" ? state.profile !== "off" : featureEnabled(state, feature.id);
+      return {
+        label: feature.label,
+        group: "tools",
+        hint: `${on ? "on" : "off"} ${G.dot || "·"} ${feature.bind ?? `panel:${feature.group}`}`,
+        run: (ctx: ExtensionContext) => toggle(feature.id, ctx),
+      };
+    });
+    const insert = (label: string, group: string, text: string): PaletteItem => ({
+      label,
+      group,
+      hint: text.trim(),
+      run: (ctx: ExtensionContext) => ctx.ui.setEditorText(text),
+    });
+    return [
+      ...tools,
+      {
+        label: `mode: ${modeLabel(state.profile)}`,
+        group: "session",
+        hint: "pick",
+        run: (ctx: ExtensionContext) => pickMode(ctx),
+      },
+      {
+        label: "mode graph",
+        group: "session",
+        hint: "/graph",
+        run: (ctx: ExtensionContext) => showGraph(ctx),
+      },
+      {
+        label: "info panel",
+        group: "view",
+        hint: "/sidebar",
+        run: (ctx: ExtensionContext) => toggleSidebar(ctx),
+      },
+      {
+        label: "rail",
+        group: "view",
+        hint: "/chatbar",
+        run: (ctx: ExtensionContext) => toggleChat(ctx),
+      },
+      {
+        label: "hint row",
+        group: "view",
+        hint: "/menu",
+        run: (ctx: ExtensionContext) => toggleMenu(ctx),
+      },
+      {
+        label: "categories",
+        group: "view",
+        hint: "/categories",
+        run: (ctx: ExtensionContext) => openCategoryAtCursor(ctx),
+      },
+      insert("resume session", "session", "/resume"),
+      insert("session tree", "session", "/tree"),
+      insert("fork session", "session", "/fork"),
+      insert("context usage", "session", "/context"),
+      insert("usage report", "session", "/usage"),
+      insert("mcp servers", "tools", "/mcp"),
+      insert("ask a question", "session", "/ask "),
+      insert("orchestrate (multi-agent)", "session", "/orchestrate "),
+      insert("parallel agents", "session", "/parallel"),
+      insert("workflows navigator", "session", "/workflows "),
+    ];
+  }
+
+  async function showPalette(ctx: ExtensionContext): Promise<void> {
     if (ctx.mode !== "tui") {
       ctx.ui.notify(summary(ctx), "info");
       return;
     }
 
-    const initial = group ? FEATURES.findIndex((feature) => feature.group === group) : 0;
-    await ctx.ui.custom<void>((tui, theme, _keybindings, done) => {
-      let cursor = initial >= 0 ? initial : 0;
-      let showHelp = false;
-      let cachedWidth: number | undefined;
-      let cachedLines: string[] | undefined;
+    const items = paletteItems();
+    const picked = await ctx.ui.custom<PaletteItem | undefined>(
+      (tui, theme, _keybindings, done) => {
+        let query = "";
+        let cursor = 0;
+        let visible: PaletteItem[] = items;
+        let cachedWidth: number | undefined;
+        let cachedLines: string[] | undefined;
 
-      const invalidate = () => {
-        cachedWidth = undefined;
-        cachedLines = undefined;
-      };
+        const invalidate = () => {
+          cachedWidth = undefined;
+          cachedLines = undefined;
+        };
 
-      const groupLetters = [...new Set(FEATURES.map((feature) => feature.group))];
+        const refilter = () => {
+          const q = query.trim().toLowerCase();
+          visible =
+            q === ""
+              ? items
+              : items.filter((item) =>
+                  `${item.group} ${item.label} ${item.hint ?? ""}`.toLowerCase().includes(q),
+                );
+          cursor = Math.min(cursor, Math.max(0, visible.length - 1));
+          invalidate();
+        };
 
-      const render = (width: number): string[] => {
-        if (cachedLines && cachedWidth === width) return cachedLines;
+        const render = (width: number): string[] => {
+          if (cachedLines && cachedWidth === width) return cachedLines;
 
-        const lines: string[] = [];
-        lines.push(theme.fg("accent", theme.bold("Quick Access · nVim leader = SPACE")));
-        lines.push(
-          theme.fg(
-            "dim",
-            "ctrl+space / ctrl+; open · j/k move · space toggle · letters jump · P profile · ? help · esc close",
-          ),
-        );
-        lines.push("");
-
-        let lastGroup = "";
-        FEATURES.forEach((feature, index) => {
-          if (feature.group !== lastGroup) {
-            lastGroup = feature.group;
-            lines.push(theme.fg("accent", `${feature.group}  ${feature.groupLabel}`));
-          }
-          const selected = index === cursor;
-          const enabled =
-            feature.id === "trim" ? state.profile !== "off" : featureEnabled(state, feature.id);
-          const marker = selected ? theme.fg("accent", "> ") : "  ";
-          const box = enabled ? theme.fg("success", "[x]") : theme.fg("dim", "[ ]");
-          const padded = feature.label.padEnd(24);
-          const label = enabled ? padded : theme.fg("dim", padded);
-          const bind = theme.fg("dim", feature.bind ?? `panel:${feature.group}`);
-          lines.push(`  ${marker}${box} ${label} ${bind}`);
-        });
-
-        lines.push("");
-        lines.push(
-          theme.fg(
-            "dim",
-            `profile: ${state.profile} · scope: ${scopeLabel(ctx)} · cpu: ${readCpuLoad()} · mcp: ${mcpServerCount(pi, ctx.cwd)}`,
-          ),
-        );
-
-        if (showHelp) {
+          const lines: string[] = [];
+          lines.push(theme.style("commands", { fg: oc("accent"), bold: true }));
+          lines.push(
+            `${theme.style("›", { fg: oc("accent") })} ${theme.fg("text", query)}${theme.style(
+              "▏",
+              { fg: oc("accent") },
+            )}`,
+          );
           lines.push("");
-          lines.push(theme.fg("accent", "Keymap (nVim which-key groups)"));
-          for (const group of groupLetters) {
-            const features = FEATURES.filter((feature) => feature.group === group)
-              .map((feature) => feature.label)
-              .join(", ");
-            const groupLabel = FEATURES.find((feature) => feature.group === group)?.groupLabel ?? group;
-            lines.push(theme.fg("muted", `  ${group}  ${groupLabel} — ${features}`));
-          }
-          lines.push(theme.fg("dim", "  ctrl+space / ctrl+;  open panel"));
-          lines.push(theme.fg("dim", "  space / enter       toggle selected"));
-          lines.push(theme.fg("dim", "  j/k, up/down         move"));
-          lines.push(theme.fg("dim", "  P                    cycle trim profile"));
-          lines.push(theme.fg("dim", "  ?                    toggle this help"));
-          lines.push(theme.fg("dim", "  esc / q              close"));
-        }
 
-        cachedWidth = width;
-        cachedLines = lines.map((line) => truncateToWidth(line, width));
-        return cachedLines;
-      };
+          let lastGroup = "";
+          visible.slice(0, 12).forEach((item, index) => {
+            if (item.group !== lastGroup) {
+              lastGroup = item.group;
+              lines.push(heading(theme, item.group, Math.max(8, width - 6)));
+            }
+            const selected = index === cursor;
+            const bar = selected ? theme.style("▏", { fg: oc("accent"), bold: true }) : " ";
+            const label = selected
+              ? theme.style(item.label, { fg: oc("accent"), bold: true })
+              : theme.fg("text", item.label);
+            const hint = theme.style(item.hint ?? "", { fg: oc("muted") });
+            lines.push(`${bar} ${label}  ${hint}`);
+          });
+          if (visible.length === 0) lines.push(theme.style("no match", { fg: oc("muted") }));
 
-      return {
-        render,
-        handleInput(data: string): void {
-          if (matchesKey(data, Key.escape) || matchesKey(data, "q")) {
-            done();
-            return;
-          }
-          if (matchesKey(data, "?")) {
-            showHelp = !showHelp;
-            invalidate();
-            tui.requestRender();
-            return;
-          }
-          if (matchesKey(data, Key.up) || matchesKey(data, "k")) {
-            cursor = (cursor - 1 + FEATURES.length) % FEATURES.length;
-            invalidate();
-            tui.requestRender();
-            return;
-          }
-          if (matchesKey(data, Key.down) || matchesKey(data, "j")) {
-            cursor = (cursor + 1) % FEATURES.length;
-            invalidate();
-            tui.requestRender();
-            return;
-          }
-          if (matchesKey(data, Key.space) || matchesKey(data, Key.enter)) {
-            toggle(FEATURES[cursor].id, ctx);
-            invalidate();
-            tui.requestRender();
-            return;
-          }
-          if (data === "P" || matchesKey(data, "shift+p")) {
-            cycleProfile(ctx);
-            invalidate();
-            tui.requestRender();
-            return;
-          }
-          for (const group of groupLetters) {
-            if (matchesKey(data, group)) {
-              const index = FEATURES.findIndex((feature) => feature.group === group);
-              if (index >= 0) cursor = index;
+          lines.push("");
+          lines.push(
+            theme.style(
+              `${G.up && G.down ? `${G.up}${G.down}` : "j/k"} move · ${
+                G.enter || "enter"
+              } run · esc close`,
+              { fg: oc("dim") },
+            ),
+          );
+
+          cachedWidth = width;
+          cachedLines = cardLines(theme, width, lines);
+          return cachedLines;
+        };
+
+        return {
+          render,
+          handleInput(data: string) {
+            const count = Math.max(1, visible.length);
+            if (matchesKey(data, Key.escape)) {
+              done(undefined);
+              return;
+            }
+            if (
+              matchesKey(data, Key.up) ||
+              matchesKey(data, "ctrl+p") ||
+              matchesKey(data, "ctrl+k")
+            ) {
+              cursor = (cursor - 1 + count) % count;
               invalidate();
               tui.requestRender();
               return;
             }
+            if (
+              matchesKey(data, Key.down) ||
+              matchesKey(data, "ctrl+n") ||
+              matchesKey(data, "ctrl+j")
+            ) {
+              cursor = (cursor + 1) % count;
+              invalidate();
+              tui.requestRender();
+              return;
+            }
+            if (matchesKey(data, Key.enter)) {
+              const item = visible[cursor];
+              if (item) done(item);
+              return;
+            }
+            if (matchesKey(data, Key.backspace) || matchesKey(data, "ctrl+h")) {
+              query = query.slice(0, -1);
+              refilter();
+              tui.requestRender();
+              return;
+            }
+            if (data.length === 1 && data >= " ") {
+              query += data;
+              cursor = 0;
+              refilter();
+              tui.requestRender();
+            }
+          },
+          invalidate,
+        };
+      },
+      {
+        overlay: true,
+        overlayOptions: { anchor: "center", width: "60%", maxHeight: "70%" },
+        blocked: { kind: "question", message: "pick a command" },
+      },
+    );
+
+    if (picked) await picked.run(ctx);
+  }
+
+  const featureOn = (feature: FeatureDef): boolean =>
+    feature.id === "trim" ? state.profile !== "off" : featureEnabled(state, feature.id);
+
+  /** Category window: the left-panel groups become toggleable feature lists. */
+  async function showCategory(ctx: ExtensionContext, group: string): Promise<void> {
+    const features = FEATURES.filter((feature) => feature.group === group);
+    if (features.length === 0) return;
+    const label = GROUP_LABELS[group] ?? features[0]?.groupLabel ?? group;
+
+    if (ctx.mode !== "tui") {
+      ctx.ui.notify(
+        `${label}: ${features
+          .map((feature) => `${feature.label}=${featureOn(feature) ? "on" : "off"}`)
+          .join(" · ")}`,
+        "info",
+      );
+      return;
+    }
+
+    await ctx.ui.custom<void>(
+      (tui, theme, _keybindings, done) => {
+        let cursor = 0;
+        let cachedWidth: number | undefined;
+        let cachedLines: string[] | undefined;
+        const invalidate = () => {
+          cachedWidth = undefined;
+          cachedLines = undefined;
+        };
+        const render = (width: number): string[] => {
+          if (cachedLines && cachedWidth === width) return cachedLines;
+          const lines: string[] = [];
+          lines.push(
+            accent(theme, `${tag(G.categories || G.menu, "CATEGORY")} · ${label.toLowerCase()}`),
+          );
+          lines.push(
+            theme.fg(
+              "dim",
+              `${G.up && G.down ? `${G.up}${G.down}` : "j/k"} move · ${
+                G.enter || "enter"
+              } toggle · [ ] category · esc close`,
+            ),
+          );
+          lines.push("");
+          features.forEach((feature, index) => {
+            const selected = index === cursor;
+            const marker = cursorMark(theme, selected);
+            const on = featureOn(feature);
+            const mark = theme.fg(on ? "success" : "dim", on ? G.on || "●" : G.off || "○");
+            const name = selected
+              ? theme.style(feature.label, { fg: INK, bg: CRIMSON, bold: true })
+              : theme.fg("text", feature.label);
+            lines.push(`${marker}${mark} ${name}  ${theme.fg("muted", feature.hint)}`);
+          });
+          lines.push("");
+          lines.push(
+            theme.fg("dim", `${features.filter(featureOn).length}/${features.length} on`),
+          );
+          cachedWidth = width;
+          cachedLines = cardLines(theme, width, lines);
+          return cachedLines;
+        };
+        return {
+          render,
+          handleInput(data: string) {
+            if (matchesKey(data, Key.escape) || data === "q") {
+              done();
+              return;
+            }
+            if (matchesKey(data, Key.up) || data === "k") {
+              cursor = (cursor - 1 + features.length) % features.length;
+              invalidate();
+              tui.requestRender();
+              return;
+            }
+            if (matchesKey(data, Key.down) || data === "j") {
+              cursor = (cursor + 1) % features.length;
+              invalidate();
+              tui.requestRender();
+              return;
+            }
+            if (matchesKey(data, Key.enter) || matchesKey(data, Key.space)) {
+              const feature = features[cursor];
+              if (feature) toggle(feature.id, ctx);
+              invalidate();
+              tui.requestRender();
+            }
+          },
+          invalidate,
+        };
+      },
+      {
+        overlay: true,
+        overlayOptions: { anchor: "center", width: "64%", maxHeight: "70%" },
+        blocked: { kind: "question", message: "toggle features" },
+      },
+    );
+  }
+
+  async function openCategoryAtCursor(ctx: ExtensionContext): Promise<void> {
+    const nav = navRows();
+    categoryCursor = Math.min(Math.max(categoryCursor, 0), nav.length - 1);
+    const row = nav[categoryCursor];
+    if (!row) return;
+    if (row.group === "session") await showPalette(ctx);
+    else await showCategory(ctx, row.group);
+  }
+
+  type Tier = "small" | "medium" | "big";
+  const TIERS: Tier[] = ["small", "medium", "big"];
+
+  interface ParallelPlan {
+    tasks: string[];
+    tier: Tier;
+  }
+
+  function parallelPrompt(plan: ParallelPlan): string {
+    const list = plan.tasks.map((task, index) => `${index + 1}. ${task}`).join("\n");
+    return [
+      "Run a dynamic workflow in the background with the workflow tool.",
+      `Fan out these ${plan.tasks.length} independent tasks across parallel subagents and synthesize the results into one answer:`,
+      list,
+      `Use tier "${plan.tier}" for every agent and keep the same cwd.`,
+      "Do not ask follow-up questions; start the run and report the run id.",
+    ].join("\n");
+  }
+
+  /** Composer for parallel agents: add tasks, pick a tier, run. */
+  async function composeParallel(ctx: ExtensionContext): Promise<ParallelPlan | undefined> {
+    if (ctx.mode !== "tui") {
+      const prompt = parallelPrompt({ tasks: ["<task>"], tier: "medium" });
+      ctx.ui.setEditorText(prompt);
+      return undefined;
+    }
+
+    return ctx.ui.custom<ParallelPlan | undefined>(
+      (tui, theme, _keybindings, done) => {
+        const tasks: string[] = [];
+        let cursor = 0;
+        let editIndex = -1;
+        let editing = false;
+        let draft = "";
+        let tier: Tier = "medium";
+        let notice = "";
+        let cachedWidth: number | undefined;
+        let cachedLines: string[] | undefined;
+        const invalidate = () => {
+          cachedWidth = undefined;
+          cachedLines = undefined;
+        };
+        const clamp = () => {
+          cursor = Math.min(Math.max(cursor, 0), Math.max(0, tasks.length - 1));
+        };
+        const commit = () => {
+          const value = draft.trim();
+          if (value) {
+            if (editIndex >= 0 && editIndex < tasks.length) tasks[editIndex] = value;
+            else {
+              tasks.push(value);
+              cursor = tasks.length - 1;
+            }
+            notice = "";
           }
-        },
-        invalidate,
-      };
-    });
+          editing = false;
+          draft = "";
+          editIndex = -1;
+          invalidate();
+        };
+
+        const render = (width: number): string[] => {
+          if (cachedLines && cachedWidth === width) return cachedLines;
+          const lines: string[] = [];
+          lines.push(
+            accent(
+              theme,
+              `${tag(G.categories || G.menu, "PARALLEL")} · ${tasks.length} task${
+                tasks.length === 1 ? "" : "s"
+              } · tier ${tier}`,
+            ),
+          );
+          lines.push(
+            theme.fg(
+              "dim",
+              "a add · e edit · d delete · t tier · r run · esc close",
+            ),
+          );
+          lines.push("");
+          if (tasks.length === 0 && !editing) {
+            lines.push(theme.fg("muted", "no tasks yet — press a, then type"));
+          }
+          tasks.forEach((task, index) => {
+            const selected = index === cursor && !editing;
+            const marker = cursorMark(theme, selected);
+            const num = theme.fg("dim", String(index + 1).padStart(2, " "));
+            const label = selected
+              ? theme.style(task, { fg: INK, bg: CRIMSON, bold: true })
+              : theme.fg("text", task);
+            lines.push(`${marker}${num} ${label}`);
+          });
+          if (editing) {
+            lines.push(
+              `${cursorMark(theme, true)}${theme.fg("text", draft)}${theme.style("▏", {
+                fg: oc("accent"),
+              })}`,
+            );
+          }
+          if (notice) lines.push(theme.style(notice, { fg: oc("yellow") }));
+          lines.push("");
+          lines.push(
+            theme.fg(
+              "dim",
+              "r launches /workflows in the background · progress: /workflows",
+            ),
+          );
+          cachedWidth = width;
+          cachedLines = cardLines(theme, width, lines);
+          return cachedLines;
+        };
+
+        return {
+          render,
+          handleInput(data: string) {
+            if (editing) {
+              if (matchesKey(data, Key.escape)) {
+                editing = false;
+                draft = "";
+                editIndex = -1;
+                invalidate();
+                tui.requestRender();
+                return;
+              }
+              if (matchesKey(data, Key.enter)) {
+                commit();
+                tui.requestRender();
+                return;
+              }
+              if (matchesKey(data, Key.backspace) || matchesKey(data, "ctrl+h")) {
+                draft = draft.slice(0, -1);
+                invalidate();
+                tui.requestRender();
+                return;
+              }
+              if (data.length === 1 && data >= " ") {
+                draft += data;
+                invalidate();
+                tui.requestRender();
+              }
+              return;
+            }
+
+            if (matchesKey(data, Key.escape) || data === "q") {
+              done(undefined);
+              return;
+            }
+            if (matchesKey(data, Key.up) || data === "k") {
+              cursor = cursor - 1;
+              clamp();
+              invalidate();
+              tui.requestRender();
+              return;
+            }
+            if (matchesKey(data, Key.down) || data === "j") {
+              cursor = cursor + 1;
+              clamp();
+              invalidate();
+              tui.requestRender();
+              return;
+            }
+            if (data === "a") {
+              editing = true;
+              draft = "";
+              editIndex = -1;
+              invalidate();
+              tui.requestRender();
+              return;
+            }
+            if (data === "e") {
+              const task = tasks[cursor];
+              if (task) {
+                editing = true;
+                draft = task;
+                editIndex = cursor;
+                invalidate();
+                tui.requestRender();
+              }
+              return;
+            }
+            if (data === "d") {
+              tasks.splice(cursor, 1);
+              clamp();
+              invalidate();
+              tui.requestRender();
+              return;
+            }
+            if (data === "t") {
+              tier = TIERS[(TIERS.indexOf(tier) + 1) % TIERS.length];
+              invalidate();
+              tui.requestRender();
+              return;
+            }
+            if (data === "r" || matchesKey(data, Key.enter)) {
+              const ready = tasks.map((task) => task.trim()).filter(Boolean);
+              if (ready.length < 2) {
+                notice = "need at least 2 tasks";
+                invalidate();
+                tui.requestRender();
+                return;
+              }
+              done({ tasks: ready, tier });
+            }
+          },
+          invalidate,
+        };
+      },
+      {
+        overlay: true,
+        overlayOptions: { anchor: "center", width: "64%", maxHeight: "70%" },
+        blocked: { kind: "question", message: "compose parallel agents" },
+      },
+    );
+  }
+
+  async function launchParallel(ctx: ExtensionContext): Promise<void> {
+    const plan = await composeParallel(ctx);
+    if (!plan) return;
+    const prompt = parallelPrompt(plan);
+    const hasWorkflows = pi
+      .getCommands()
+      .some((command) => (command as { name?: string }).name === "workflows");
+    const send = pi.sendUserMessage.bind(pi) as (
+      content: string,
+      options?: { expandPromptTemplates?: boolean },
+    ) => Promise<void>;
+    try {
+      if (hasWorkflows) {
+        await send(`/workflows run ${prompt}`, { expandPromptTemplates: true });
+        ctx.ui.notify(`parallel: ${plan.tasks.length} agents started (${plan.tier})`, "info");
+      } else {
+        await send(prompt);
+        ctx.ui.notify("parallel: workflow package not found; sent the plan to the agent", "warning");
+      }
+    } catch {
+      ctx.ui.setEditorText(prompt);
+      ctx.ui.notify("parallel: could not start the turn; prompt is in the editor", "warning");
+    }
   }
 
   pi.events.on("pi-board:refresh", () => {
@@ -247,15 +2308,15 @@ export default function piBoard(pi: ExtensionAPI) {
   });
 
   pi.registerCommand("quick", {
-    description: "Quick access panel: toggle features and inspect nVim-style bindings",
-    handler: async (args, ctx) => showPanel(ctx, args.trim()),
+    description: "Command palette: search and run any board command or toggle",
+    handler: async (_args, ctx) => showPalette(ctx),
   });
 
   pi.registerCommand("board", {
     description: "Show the pi-board summary",
     handler: async (_args, ctx) => {
       if (ctx.mode === "tui") {
-        await showPanel(ctx);
+        await showPalette(ctx);
       } else {
         ctx.ui.notify(summary(ctx), "info");
       }
@@ -263,25 +2324,165 @@ export default function piBoard(pi: ExtensionAPI) {
   });
 
   pi.registerCommand("trim-status", {
-    description: "Show the current trim profile",
+    description: "Show the current mode and active tools",
     handler: async (_args, ctx) => {
-      ctx.ui.notify(`trim profile: ${state.profile} · tools: ${pi.getActiveTools().length}`, "info");
+      ctx.ui.notify(`mode: ${modeLabel(state.profile)} (${state.profile}) · tools: ${pi.getActiveTools().length}`, "info");
+    },
+  });
+
+  pi.registerCommand("mode", {
+    description: "Switch mode: build | plan | read | strict | next (no arg opens the picker)",
+    handler: async (args, ctx) => {
+      const value = args.trim().toLowerCase();
+      if (!value || value === "pick" || value === "select") {
+        await pickMode(ctx);
+        return;
+      }
+      if (!setMode(ctx, value)) {
+        ctx.ui.notify("usage: /mode [build|plan|read|strict|next]", "warning");
+      }
+    },
+  });
+
+  pi.registerCommand("graph", {
+    description: "Show the mode transition graph",
+    handler: async (_args, ctx) => {
+      if (ctx.mode !== "tui") {
+        ctx.ui.notify(
+          `mode: ${modeLabel(state.profile)} · ${PROFILE_ORDER.map((profile) => modeLabel(profile)).join(` ${G.arrow || "->"} `)} ${G.arrow || "->"} ${modeLabel("off")}`,
+          "info",
+        );
+        return;
+      }
+      await showGraph(ctx);
+    },
+  });
+
+  pi.registerCommand("ask", {
+    description: "Interactive multiple-choice question: /ask Question? | Option A | Option B",
+    handler: async (args, ctx) => {
+      const parts = args.split("|").map((part) => part.trim()).filter(Boolean);
+      const question = parts[0] ?? "";
+      const options = parts.slice(1);
+      if (!question || options.length === 0) {
+        ctx.ui.notify("usage: /ask Question? | Option A | Option B", "warning");
+        return;
+      }
+      const picked = await askQuestion(ctx, question, options);
+      if (!picked) {
+        ctx.ui.notify("question cancelled", "info");
+        return;
+      }
+      ctx.ui.setEditorText(picked);
+      ctx.ui.notify(`answer: ${picked}`, "info");
     },
   });
 
   pi.registerShortcut("ctrl+space", {
     description: "Open quick access panel",
-    handler: async (ctx) => showPanel(ctx),
+    handler: async (ctx) => showPalette(ctx),
   });
 
-  pi.registerShortcut("ctrl+;", {
-    description: "Open quick access panel (nVim command mode)",
-    handler: async (ctx) => showPanel(ctx),
+  // nVim leader: Space on an empty editor (primary) or `<C-;>` (fallback).
+  bindLeader(pi, "ctrl+;", "space");
+
+  pi.registerCommand("parallel", {
+    description: "Interactive composer for parallel subagents (add tasks, tier, run)",
+    handler: async (_args, ctx) => launchParallel(ctx),
+  });
+
+  pi.registerCommand("categories", {
+    description:
+      "Switch the left-panel category: [session|f|i|w|c|d|p|t|u] (no arg opens the selected one)",
+    handler: async (args, ctx) => {
+      const value = args.trim().toLowerCase();
+      const nav = navRows();
+      if (!value) {
+        await openCategoryAtCursor(ctx);
+        return;
+      }
+      const index = nav.findIndex(
+        (row) => row.group === value || row.label.toLowerCase() === value,
+      );
+      if (index < 0) {
+        ctx.ui.notify(`usage: /categories [${nav.map((row) => row.group).join("|")}]`, "warning");
+        return;
+      }
+      categoryCursor = index;
+      const row = nav[index];
+      if (row.group === "session") await showPalette(ctx);
+      else await showCategory(ctx, row.group);
+    },
+  });
+
+  pi.registerCommand("sidebar", {
+    description: "Toggle the right info panel: show | hide | toggle",
+    handler: async (args, ctx) => {
+      const action = args.trim() as "show" | "hide" | "toggle" | "";
+      if (action && !["show", "hide", "toggle"].includes(action)) {
+        ctx.ui.notify("usage: /sidebar [show|hide|toggle]", "warning");
+        return;
+      }
+      await toggleSidebar(ctx, action || "toggle");
+    },
+  });
+
+  pi.registerShortcut("alt+shift+g", {
+    description: "Show the mode transition graph",
+    handler: async (ctx) => {
+      if (ctx.mode !== "tui") {
+        ctx.ui.notify(
+          `mode: ${modeLabel(state.profile)} · ${PROFILE_ORDER.map((profile) => modeLabel(profile)).join(` ${G.arrow || "->"} `)} ${G.arrow || "->"} ${modeLabel("off")}`,
+          "info",
+        );
+        return;
+      }
+      await showGraph(ctx);
+    },
+  });
+
+  pi.registerShortcut("alt+shift+s", {
+    description: "Toggle the right info panel",
+    handler: async (ctx) => toggleSidebar(ctx),
+  });
+
+  pi.registerCommand("chatbar", {
+    description: "Toggle the left last-chat panel: show | hide | toggle",
+    handler: async (args, ctx) => {
+      const action = args.trim() as "show" | "hide" | "toggle" | "";
+      if (action && !["show", "hide", "toggle"].includes(action)) {
+        ctx.ui.notify("usage: /chatbar [show|hide|toggle]", "warning");
+        return;
+      }
+      await toggleChat(ctx, action || "toggle");
+    },
+  });
+
+  pi.registerShortcut("alt+shift+c", {
+    description: "Toggle the left last-chat panel",
+    handler: async (ctx) => toggleChat(ctx),
+  });
+
+  pi.registerCommand("menu", {
+    description: "Toggle the KEYS section in the left panel: show | hide | toggle",
+    handler: async (args, ctx) => {
+      const action = args.trim() as "show" | "hide" | "toggle" | "";
+      if (action && !["show", "hide", "toggle"].includes(action)) {
+        ctx.ui.notify("usage: /menu [show|hide|toggle]", "warning");
+        return;
+      }
+      await toggleMenu(ctx, action || "toggle");
+    },
+  });
+
+  pi.registerShortcut("ctrl+alt+m", {
+    description: "Toggle the KEYS section in the left panel",
+    handler: async (ctx) => toggleMenu(ctx),
   });
 
   for (const feature of FEATURES) {
     if (!feature.bind) continue;
-    pi.registerShortcut(feature.bind, {
+    pi.registerShortcut(feature.bind as KeyId, {
       description: `Toggle ${feature.label}`,
       handler: async (ctx) => {
         toggle(feature.id, ctx);
@@ -291,6 +2492,97 @@ export default function piBoard(pi: ExtensionAPI) {
       },
     });
   }
+
+  // nVim-style `<leader>xy` (leader = space, fallback ctrl+;), see ~/qf/nvim/BINDS.md.
+  registerLeader({ keys: "f c", label: "command palette", run: (ctx) => showPalette(ctx) });
+  registerLeader({
+    keys: "f h",
+    label: "board summary (help)",
+    run: (ctx) => ctx.ui.notify(summary(ctx), "info"),
+  });
+  registerLeader({ keys: "f k", label: "toggle KEYS panel (keymaps)", run: (ctx) => toggleMenu(ctx) });
+  registerLeader({ keys: "g m", label: "mode transition graph", run: (ctx) => showGraph(ctx) });
+  registerLeader({
+    keys: "i a",
+    label: "ask: /ask question | option | option",
+    run: (ctx) => ctx.ui.setEditorText("/ask "),
+  });
+  registerLeader({ keys: "i q", label: "command palette: tools group", run: (ctx) => showPalette(ctx) });
+  registerLeader({
+    keys: "i o",
+    label: "orchestrate: /orchestrate goal",
+    run: (ctx) => ctx.ui.setEditorText("/orchestrate "),
+  });
+  registerLeader({
+    keys: "i p",
+    label: "parallel agents composer",
+    run: (ctx) => launchParallel(ctx),
+  });
+  registerLeader({
+    keys: "i w",
+    label: "workflow navigator: /workflows",
+    run: (ctx) => ctx.ui.setEditorText("/workflows "),
+  });
+  registerLeader({ keys: "m m", label: "mode picker", run: (ctx) => pickMode(ctx) });
+  registerLeader({
+    keys: "m s",
+    label: "mode status",
+    run: (ctx) =>
+      ctx.ui.notify(
+        `mode: ${modeLabel(state.profile)} (${state.profile}) · tools: ${pi.getActiveTools().length}`,
+        "info",
+      ),
+  });
+  registerLeader({ keys: "u s", label: "toggle info panel", run: (ctx) => toggleSidebar(ctx) });
+  registerLeader({ keys: "u c", label: "toggle chat panel", run: (ctx) => toggleChat(ctx) });
+  registerLeader({ keys: "u k", label: "toggle KEYS panel", run: (ctx) => toggleMenu(ctx) });
+  registerLeader({
+    keys: "u l",
+    label: "left-panel categories",
+    run: (ctx) => openCategoryAtCursor(ctx),
+  });
+
+  pi.registerTool({
+    name: "board_ask",
+    label: "Ask user",
+    description: "Ask the user an interactive multiple-choice question in the TUI and return the choice",
+    promptSnippet: "Ask a structured question when a decision changes the implementation",
+    promptGuidelines: [
+      "Use board_ask only when the answer is material and cannot be inferred from the repository.",
+      "Prefer two to four options and put the recommended one first.",
+    ],
+    parameters: ASK_SCHEMA,
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      if (!state.enabled.questions) {
+        return {
+          content: [{ type: "text", text: "Questions are disabled. Enable them in /quick." }],
+          details: {},
+          isError: true,
+        };
+      }
+      const question = String(params.question ?? "").trim();
+      const options = params.options.map((option) => String(option));
+      if (!question || options.length < 2) {
+        return {
+          content: [{ type: "text", text: "board_ask needs a question and at least two options." }],
+          details: {},
+          isError: true,
+        };
+      }
+      const picked = await askQuestion(ctx, question, options);
+      if (!picked) {
+        return {
+          content: [{ type: "text", text: "User cancelled the question." }],
+          details: {},
+          isError: true,
+        };
+      }
+      return {
+        content: [{ type: "text", text: picked }],
+        details: { question, answer: picked },
+      };
+    },
+  });
 
   pi.registerTool({
     name: "plantuml",
@@ -378,20 +2670,323 @@ export default function piBoard(pi: ExtensionAPI) {
 
   pi.on("session_start", async (_event, ctx) => {
     state = loadState();
+    usageSeen = 0;
+    sessionCost = 0;
+    lastUser = "";
+    lastAssistant = "";
+    messageCount = 0;
+    resourceCounts = { rules: 0, skills: 0, prompts: 0 };
+    contextProbed = false;
+    sessionName = "";
+    categoryCursor = 0;
+    turnStart = 0;
+    mcpAlarms = 0;
+    branchDirty = false;
+    sessionRevealUntil = 0;
+    revealSession();
     if (state.baseTools.length === 0) {
       state.baseTools = pi.getActiveTools();
       saveState(state);
     }
     applyState(pi, state);
+    inputUnsubscribe?.();
+    inputUnsubscribe = undefined;
+    runTransient = undefined;
+    agentActive = false;
+    toolActive = 0;
+    thinkingActive = false;
+    if (tickTimer) {
+      clearInterval(tickTimer);
+      tickTimer = undefined;
+    }
+    if (mcpTimer) {
+      clearInterval(mcpTimer);
+      mcpTimer = undefined;
+    }
+    if (gitTimer) {
+      clearInterval(gitTimer);
+      gitTimer = undefined;
+    }
+    footerHidden = false;
+    hideFooter(ctx);
+    if (ctx.hasUI && ctx.mode === "tui") {
+      try {
+        ctx.ui.setEditorComponent(
+          (tui, editorTheme, keybindings) => {
+            boardEditor = new BoardEditor(
+              tui,
+              editorTheme,
+              keybindings,
+              () => modeLabel(state.profile),
+              () => state.profile,
+              () => uiTheme,
+              () => cycleProfile(ctx),
+            );
+            return boardEditor;
+          },
+        );
+      } catch {
+        // older host without setEditorComponent: keep the built-in editor
+      }
+      try {
+        ctx.ui.setHeader((_tui, theme) => ({
+          render: (width: number) => headerLines(theme, width, ctx),
+          invalidate: () => {},
+        }));
+      } catch {
+        // older host without a custom header: keep the default header
+      }
+    }
+    if (ctx.hasUI && ctx.mode === "tui") {
+      tickTimer = setInterval(() => {
+        if (!uiTui || !isViewportTUI(uiTui) || uiTui.mode !== "fullscreen") return;
+        const { columns, rows } = uiTui.terminal;
+        const left = chatVisible && columns >= RAIL_MIN_COLS && rows >= 30;
+        const right = sideVisible && columns >= SIDE_MIN_COLS && rows >= 28;
+        syncProjectPill();
+        const run = lastCtx ? runState(lastCtx) : "idle";
+        // The chip spins on its own while the agent works, even with both panels hidden.
+        if (!left && !right && run !== "thinking" && run !== "working") return;
+        uiTui.requestRender();
+      }, SPIN_MS);
+      (tickTimer as unknown as { unref?: () => void }).unref?.();
+      void refreshMcp(ctx);
+      mcpTimer = setInterval(() => void refreshMcp(ctx), MCP_PROBE_MS);
+      (mcpTimer as unknown as { unref?: () => void }).unref?.();
+      gitTimer = setInterval(() => {
+        if (lastCtx) void refreshBranch(lastCtx);
+      }, PILL_GIT_MS);
+      (gitTimer as unknown as { unref?: () => void }).unref?.();
+      inputUnsubscribe = ctx.ui.onTerminalInput((data) => {
+        // Global alias: ctrl+k / ctrl+j move like arrows on every screen —
+        // overlay lists, native selectors and the prompt editor alike.
+        const alias = arrowAlias(data);
+        if (alias) return { data: alias };
+        if (hasBlockingOverlay()) return undefined;
+        // Native selectors (question/confirm/settings) replace the editor in the
+        // layout instead of opening an overlay. Only handle editor shortcuts
+        // while our editor actually owns focus, otherwise Enter/Tab get eaten.
+        const focusOf = (
+          uiTui as unknown as { getFocusedComponent?: () => Component | null } | undefined
+        )?.getFocusedComponent;
+        if (focusOf && boardEditor && focusOf.call(uiTui) !== boardEditor) return undefined;
+        const scrollable = Boolean(uiTui && isViewportTUI(uiTui) && uiTui.mode === "fullscreen");
+        const text = ctx.ui.getEditorText();
+        if (scrollable && data === "g" && text === "g") {
+          ctx.ui.setEditorText("");
+          chatScrollTop();
+          return { consume: true };
+        }
+        if (text.trim() !== "") return undefined;
+        if (scrollable && text === "") {
+          const columns = uiTui?.terminal.columns ?? 0;
+          const rows = uiTui?.terminal.rows ?? 0;
+          const railVisible =
+            chatVisible && columns >= RAIL_MIN_COLS && rows >= 30;
+          if (railVisible && data === "[") {
+            categoryCursor = (categoryCursor - 1 + navRows().length) % navRows().length;
+            uiTui?.requestRender();
+            return { consume: true };
+          }
+          if (railVisible && data === "]") {
+            categoryCursor = (categoryCursor + 1) % navRows().length;
+            uiTui?.requestRender();
+            return { consume: true };
+          }
+          if (railVisible && matchesKey(data, Key.enter)) {
+            void openCategoryAtCursor(ctx);
+            return { consume: true };
+          }
+          if (matchesKey(data, Key.space)) {
+            void openLeader(ctx, "space");
+            return { consume: true };
+          }
+        }
+        if (scrollable) {
+          if (data === "G") {
+            chatScrollBottom();
+            return { consume: true };
+          }
+          if (matchesKey(data, "ctrl+e")) {
+            chatScroll(1);
+            return { consume: true };
+          }
+          if (matchesKey(data, "ctrl+y")) {
+            chatScroll(-1);
+            return { consume: true };
+          }
+          if (matchesKey(data, "ctrl+d")) {
+            chatScroll(halfPage());
+            return { consume: true };
+          }
+          if (matchesKey(data, "ctrl+u")) {
+            chatScroll(-halfPage());
+            return { consume: true };
+          }
+          if (matchesKey(data, "ctrl+f")) {
+            chatScroll(pageSize());
+            return { consume: true };
+          }
+          if (matchesKey(data, "ctrl+b")) {
+            chatScroll(-pageSize());
+            return { consume: true };
+          }
+        }
+        if (data === "\t") {
+          cycleProfile(ctx);
+          return { consume: true };
+        }
+        return undefined;
+      });
+    }
+    refresh(ctx);
+    void refreshBranch(ctx);
+  });
+
+  pi.on("agent_start", async (_event, ctx) => {
+    agentActive = true;
+    toolActive = 0;
+    thinkingActive = true;
+    turnStart = Date.now();
+    turnTokens = 0;
+    turnCost = 0;
+    lastTurnMs = 0;
+    // A queued follow-up keeps the running task clock; a fresh prompt starts one.
+    if (taskStart === 0) taskStart = Date.now();
+    runTransient = undefined;
+    refresh(ctx);
+  });
+  pi.on("agent_end", async (_event, ctx) => {
+    agentActive = false;
+    toolActive = 0;
+    thinkingActive = false;
+    lastTurnMs = turnStart > 0 ? Date.now() - turnStart : lastTurnMs;
+    turnStart = 0;
+    lastTaskMs = taskStart > 0 ? Date.now() - taskStart : lastTaskMs;
+    taskStart = 0;
+    if (!runTransient || runTransient.state !== "error") {
+      runTransient = { state: "done", until: Date.now() + 2500 };
+    }
+    refresh(ctx);
+    void refreshBranch(ctx);
+  });
+  pi.on("turn_start", async (_event, ctx) => {
+    if (agentActive) {
+      thinkingActive = true;
+      turnStart = Date.now();
+    }
+    refresh(ctx);
+  });
+  pi.on("message_start", async (event, ctx) => {
+    const role = (event.message as { role?: string }).role;
+    if (role === "assistant" && toolActive === 0) thinkingActive = true;
+    // The prompt is the task's start line, even before the agent run spins up.
+    if (role === "user" && taskStart === 0) taskStart = Date.now();
+    refresh(ctx);
+  });
+  pi.on("message_update", async (event, ctx) => {
+    const type = event.assistantMessageEvent?.type;
+    if (type === "thinking_start") setThinking(true, ctx);
+    else if (type === "thinking_end" || type === "text_start") setThinking(false, ctx);
+  });
+  pi.on("tool_execution_start", async (_event, ctx) => {
+    toolActive += 1;
+    thinkingActive = false;
+    if (turnStart === 0) turnStart = Date.now();
+    refresh(ctx);
+  });
+  pi.on("tool_execution_end", async (event, ctx) => {
+    toolActive = Math.max(0, toolActive - 1);
+    if (event.isError) runTransient = { state: "error", until: Date.now() + 5000 };
+    refresh(ctx);
+  });
+  pi.on("message_end", async (event, ctx) => {
+    const role = (event.message as { role?: string }).role;
+    if (role === "assistant") thinkingActive = false;
+    refresh(ctx);
+  });
+  pi.on("turn_end", async (_event, ctx) => refresh(ctx));
+  pi.on("session_tree", async (_event, ctx) => {
+    usageSeen = 0;
+    sessionCost = 0;
+    turnTokens = 0;
+    turnCost = 0;
+    lastTurnMs = 0;
+    taskStart = 0;
+    lastTaskMs = 0;
+    lastUser = "";
+    lastAssistant = "";
+    messageCount = 0;
+    // Fork / navigate: the chip expands so the new session is obvious.
+    revealSession(3000);
+    refresh(ctx);
+  });
+  pi.on("model_select", async (_event, ctx) => refresh(ctx));
+  pi.on("thinking_level_select", async (_event, ctx) => refresh(ctx));
+  // `/name` and other session-info edits must reach the header card and make the
+  // floating chip expand, which caches the name.
+  pi.on("session_info_changed", async (_event, ctx) => {
+    revealSession(3000);
     refresh(ctx);
   });
 
-  pi.on("agent_end", async (_event, ctx) => refresh(ctx));
-  pi.on("tool_execution_end", async (_event, ctx) => refresh(ctx));
-
   pi.on("session_shutdown", async (_event, ctx) => {
+    inputUnsubscribe?.();
+    inputUnsubscribe = undefined;
+    if (tickTimer) {
+      clearInterval(tickTimer);
+      tickTimer = undefined;
+    }
+    if (mcpTimer) {
+      clearInterval(mcpTimer);
+      mcpTimer = undefined;
+    }
+    if (gitTimer) {
+      clearInterval(gitTimer);
+      gitTimer = undefined;
+    }
+    if (uiTui && isViewportTUI(uiTui) && layoutOriginal) {
+      uiTui.setLayoutRoot(layoutOriginal);
+    }
+    pillHandle?.hide();
+    pillHandle = undefined;
+    pillText = "";
+    pillTop = "";
+    pillBottom = "";
+    pillWidth = 0;
+    uiTui = undefined;
+    boardEditor = undefined;
+    layoutRoot = undefined;
+    layoutColumns = undefined;
+    layoutOriginal = undefined;
+    layoutSidebar = undefined;
+    layoutRail = undefined;
+    footerHidden = false;
+    agentActive = false;
+    toolActive = 0;
+    thinkingActive = false;
+    turnStart = 0;
+    taskStart = 0;
+    lastTaskMs = 0;
+    mcpAlarms = 0;
+    branchDirty = false;
+    sessionRevealUntil = 0;
     if (!ctx.hasUI) return;
-    ctx.ui.setStatus("pi-board", undefined);
-    ctx.ui.setWidget("pi-board-context", undefined);
+    try {
+      ctx.ui.setEditorComponent(undefined);
+    } catch {
+      // ignore: host without custom editor support
+    }
+    try {
+      ctx.ui.setHeader(undefined);
+    } catch {
+      // ignore: host without custom header support
+    }
+    ctx.ui.setFooter(undefined);
+    ctx.ui.setWidget("pi-board-menu", undefined);
+    ctx.ui.setWidget("pi-board-status", undefined);
+    ctx.ui.setWidget("pi-board-chat-status", undefined);
+    ctx.ui.setWidget("pi-board-probe", undefined);
+    ctx.ui.setWidget("pi-board-hints", undefined);
   });
 }

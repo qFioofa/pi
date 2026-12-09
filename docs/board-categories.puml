@@ -1,0 +1,166 @@
+@startuml
+' Источник пунктов: docs/board-map.md §3 (54 пункта доски) + overlay правил G1–G10.
+' Панель = категория, карточка = пункт, цвет = статус механизма.
+' Тема и контракт карточек: docs/panels/theme.puml, docs/panels/README.md.
+!include panels/theme.puml
+title Pi Config — панели по категориям\n<size:11><color:$muted>54 пункта доски → 6 категорий + слой правил</color></size>
+
+package "Наблюдаемость · 17" as p_obs {
+  $s_pkg(A1, "A1 Текущее состояние", "statusline + /session")
+  $s_pkg(A2, "A2 Замер по времени", "statusline")
+  $s_opt(A3, "A3 Статистика по моделям", "pi-usage")
+  $s_builtin(A4, "A4 Токены", "statusline · built-in")
+  $s_custom(A5, "A5 CPU", "pi-board: /proc/loadavg")
+  $s_pkg(A6, "A6 Стоимость модели", "models.json cost")
+  $s_custom(A7, "A7 Состояние MCP", "/mcp + pi-board")
+  $s_opt(A8, "A8 life-компоненты", "tintinweb fleet view")
+  $s_pkg(A9, "A9 Статус-бар", "pi-statusline")
+  $s_pkg(A10, "A10 Подробная информация", "pi-context-view")
+  $s_builtin(A11, "A11 Саммаризация", "built-in compaction")
+  $s_pkg(A12, "A12 Общая картина", "/board + /workflows")
+  $s_opt(A13, "A13 Отдельное окно", "overlay / WebView")
+  $s_builtin(A14, "A14 Global / local", "pi config (Tab)")
+  $s_custom(A15, "A15 Конфиг vs проект", "pi-board: scope badge")
+  $s_builtin(A16, "A16 Tree сессии", "/tree /fork /clone")
+  $s_pkg(A17, "A17 Graph", "pi-dynamic-workflows")
+  A1 -[hidden]-> A2
+  A2 -[hidden]-> A3
+  A3 -[hidden]-> A4
+  A4 -[hidden]-> A5
+  A5 -[hidden]-> A6
+  A6 -[hidden]-> A7
+  A7 -[hidden]-> A8
+  A8 -[hidden]-> A9
+  A9 -[hidden]-> A10
+  A10 -[hidden]-> A11
+  A11 -[hidden]-> A12
+  A12 -[hidden]-> A13
+  A13 -[hidden]-> A14
+  A14 -[hidden]-> A15
+  A15 -[hidden]-> A16
+  A16 -[hidden]-> A17
+}
+
+package "Оркестрация и контроль · 17" as p_orch {
+  $s_pkg(B1, "B1 Уточнения", "rpiv-ask + AGENTS.md")
+  $s_pkg(B2, "B2 Постановка плана", "pi-plan-mode")
+  $s_builtin(B3, "B3 Сверка As-Is", "read / grep / find")
+  $s_cfg(B4, "B4 Критерии To-Be", "шаблон плана + AGENTS.md")
+  $s_cfg(B5, "B5 Изменения и риски", "план + checkpoint()")
+  $s_builtin(B6, "B6 Выполнение", "tools + subagents")
+  $s_pkg(B7, "B7 Оркестратор агентов", "pi-dynamic-workflows")
+  $s_pkg(B8, "B8 subagents", "pi-dynamic-workflows")
+  $s_cfg(B9, "B9 Делить на subagents?", "AGENTS.md / скилл")
+  $s_cfg(B10, "B10 Атомарное выполнение", "AGENTS.md + todo")
+  $s_pkg(B11, "B11 Граф строго вперёд", "deterministic DAG")
+  $s_pkg(B12, "B12 Строгий переход", "phase() · verify()")
+  $s_pkg(B13, "B13 Graph-flow", "workflows JS")
+  $s_pkg(B14, "B14 Контрольные точки", "checkpoint() + rewind")
+  $s_pkg(B15, "B15 След. точка", "phases + tokenBudget")
+  $s_pkg(B16, "B16 Без зацикливания", "loopUntilDry · maxRounds")
+  $s_pkg(B17, "B17 Участки проекта", "agentType · cwd · worktree")
+  B1 -[hidden]-> B2
+  B2 -[hidden]-> B3
+  B3 -[hidden]-> B4
+  B4 -[hidden]-> B5
+  B5 -[hidden]-> B6
+  B6 -[hidden]-> B7
+  B7 -[hidden]-> B8
+  B8 -[hidden]-> B9
+  B9 -[hidden]-> B10
+  B10 -[hidden]-> B11
+  B11 -[hidden]-> B12
+  B12 -[hidden]-> B13
+  B13 -[hidden]-> B14
+  B14 -[hidden]-> B15
+  B15 -[hidden]-> B16
+  B16 -[hidden]-> B17
+}
+
+package "Экономия · 6" as p_econ {
+  $s_cfg(C1, "C1 Просто и лениво", "AGENTS.md")
+  $s_cfg(C2, "C2 Переиспользование", "шортлист пакетов")
+  $s_pkg(C3, "C3 Максимальная экономия", "один compression-пакет")
+  $s_cfg(C4, "C4 20% → 80%", "план + AGENTS.md")
+  $s_pkg(C5, "C5 Ресурсы близко", "Context7 + docs/")
+  $s_builtin(C6, "C6 tools", "tool_search · lazy MCP")
+  C1 -[hidden]-> C2
+  C2 -[hidden]-> C3
+  C3 -[hidden]-> C4
+  C4 -[hidden]-> C5
+  C5 -[hidden]-> C6
+}
+
+package "Вопросы и выбор · 6" as p_ask {
+  $s_pkg(D1, "D1 Задавать вопросы", "rpiv-ask + AGENTS.md")
+  $s_pkg(D2, "D2 Чёткий выбор", "typed single-select")
+  $s_pkg(D3, "D3 Открытый вопрос", "focused free-form")
+  $s_pkg(D4, "D4 Обширные варианты", "broad option set")
+  $s_cfg(D5, "D5 Разносторонние", "критерии в промпте")
+  $s_cfg(D6, "D6 Отличия по критериям", "шаблон / скилл")
+  D1 -[hidden]-> D2
+  D2 -[hidden]-> D3
+  D3 -[hidden]-> D4
+  D4 -[hidden]-> D5
+  D5 -[hidden]-> D6
+}
+
+package "Знания и grounding · 4" as p_know {
+  $s_mcp(E1, "E1 Актуальная документация", "Context7 MCP")
+  $s_pkg(E2, "E2 Доступ в интернет", "pi-web-access")
+  $s_pkg(E3, "E3 Источники как в Google", "провайдеры + failover")
+  $s_cfg(E4, "E4 Ссылка на шаг", "конвенция file:line")
+  E1 -[hidden]-> E2
+  E2 -[hidden]-> E3
+  E3 -[hidden]-> E4
+}
+
+package "Формат и полнота · 4" as p_fmt {
+  $s_docs(F1, "F1 Полный набор фич", "эта карта + roadmap")
+  $s_builtin(F2, "F2 Другие категории", "packages / resources")
+  $s_cfg(F3, "F3 Оформление в таблички", "output contract")
+  $s_custom(F4, "F4 Оформление в PlantUML", "pi-board tool + скилл")
+  F1 -[hidden]-> F2
+  F2 -[hidden]-> F3
+  F3 -[hidden]-> F4
+}
+
+package "Правила · overlay · 10" as p_pol {
+  $s_policy(G1, "G1 Context budget", "→ C3 + C6")
+  $s_policy(G2, "G2 Plan → Act → Verify", "→ B2 + B6 + pi-lens")
+  $s_policy(G3, "G3 Контракты subagents", "→ B7 + B8 + AGENTS.md")
+  $s_policy(G4, "G4 DAG + чекпоинты", "→ B11…B14")
+  $s_policy(G5, "G5 Loop guard", "→ B16 + pi-trim")
+  $s_policy(G6, "G6 Structured elicitation", "→ D1…D4")
+  $s_policy(G7, "G7 Grounding", "→ E1…E4 + file:line")
+  $s_policy(G8, "G8 Observability", "→ A1…A12")
+  $s_policy(G9, "G9 Safety", "→ pi-permission + trim")
+  $s_policy(G10, "G10 Reproducibility", "→ pinned + evals")
+  G1 -[hidden]-> G2
+  G2 -[hidden]-> G3
+  G3 -[hidden]-> G4
+  G4 -[hidden]-> G5
+  G5 -[hidden]-> G6
+  G6 -[hidden]-> G7
+  G7 -[hidden]-> G8
+  G8 -[hidden]-> G9
+  G9 -[hidden]-> G10
+}
+
+' ── раскладка ──────────────────────────────────────────────────────────
+' Панели-категории с процедурными карточками PlantUML сам ставит в один ряд:
+' порядок слева направо = порядок объявления package выше.
+' Внутри панели карточки держатся в столбик скрытыми связями -[hidden]->.
+' Не добавлять скрытые связи между package: раскладка «поедет».
+' Чтобы добавить пункт: $s_<статус>(КОД, "КОД Название", "кто отвечает")
+' и скрытую связь от предыдущей карточки.
+
+legend bottom
+  == Статус = цвет карточки ==\n
+  <color:$st_builtin_line>■</color> **built-in** — уже в Pi  |  <color:$st_pkg_line>■</color> **package** — готовый пакет\n
+  <color:$st_cfg_line>■</color> **config** — правило/шаблон  |  <color:$st_custom_line>■</color> **custom** — свой плагин\n
+  <color:$st_mcp_line>■</color> **MCP** — сервер  |  <color:$st_docs_line>■</color> **docs**  |  <color:$st_opt_line>■</color> **optional**\n
+  <color:$st_policy_line>■</color> **policy** — правило overlay (пунктир), без своего кода
+endlegend
+
+@enduml

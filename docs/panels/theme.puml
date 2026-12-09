@@ -1,0 +1,124 @@
+' ════════════════════════════════════════════════════════════════════════
+' Pi Config — общий слой темы и карточек (переиспользуемый).
+' Подключение из диаграммы, лежащей в docs/:
+'     !include panels/theme.puml
+'
+' Цвета НЕ задаются здесь: они приходят из panels/palette.puml, который
+' генерируется из темы opencode (scripts/theme-sync.mjs). Поменять палитру
+' схем = поменять тему в opencode и перезапустить синк.
+'
+' Контракт карточки:  $s_<статус>(КОД, "КОД Название", "кто отвечает")
+'   первая строка  — «A4 Токены»
+'   вторая строка — механизм-владелец («statusline», «AGENTS.md», «pi-board»)
+'
+' Статусы: builtin · pkg · cfg · custom · opt · mcp · docs · policy
+' Добавить новый статус = дописать его в STATUS_MAP (scripts/theme-sync.mjs),
+' получить $st_<имя>_line/fill в palette.puml и добавить блок ниже.
+' ════════════════════════════════════════════════════════════════════════
+
+!include palette.puml
+
+skinparam defaultFontName "DejaVu Sans"
+skinparam defaultFontColor $text
+skinparam backgroundColor $bg
+skinparam shadowing false
+skinparam ArrowColor $success
+skinparam ArrowThickness 1
+skinparam ArrowFontColor $muted
+skinparam ArrowFontSize 10
+skinparam wrapWidth 170
+hide stereotype
+skinparam nodesep 18
+skinparam ranksep 26
+skinparam padding 2
+
+skinparam package {
+  BackgroundColor $bg
+  BorderColor $surfaceAlt
+  FontColor $primary
+  FontSize 14
+  FontStyle bold
+}
+
+skinparam rectangle {
+  BackgroundColor $surface
+  BorderColor $overlay
+  FontColor $text
+  FontSize 11
+  BorderThickness 1
+}
+
+' ── Статусы: линия = цвет opencode, заливка = 12% этого цвета на фоне ──
+skinparam rectangle<<builtin>> {
+  BackgroundColor $st_builtin_fill
+  BorderColor $st_builtin_line
+}
+skinparam rectangle<<pkg>> {
+  BackgroundColor $st_pkg_fill
+  BorderColor $st_pkg_line
+}
+skinparam rectangle<<cfg>> {
+  BackgroundColor $st_cfg_fill
+  BorderColor $st_cfg_line
+}
+skinparam rectangle<<custom>> {
+  BackgroundColor $st_custom_fill
+  BorderColor $st_custom_line
+}
+skinparam rectangle<<opt>> {
+  BackgroundColor $st_opt_fill
+  BorderColor $st_opt_line
+}
+skinparam rectangle<<mcp>> {
+  BackgroundColor $st_mcp_fill
+  BorderColor $st_mcp_line
+}
+skinparam rectangle<<docs>> {
+  BackgroundColor $st_docs_fill
+  BorderColor $st_docs_line
+}
+
+' Правила/политики — пунктир, чтобы отличать «правило» от «инструмента».
+skinparam rectangle<<policy>> {
+  BackgroundColor $st_policy_fill
+  BorderColor $st_policy_line
+  BorderStyle dashed
+  FontStyle italic
+}
+
+' ── Процедуры ──────────────────────────────────────────────────────────
+!procedure $card($id, $title, $who, $st)
+rectangle "**$title**\n<size:9><color:$muted>$who</color></size>" as $id <<$st>>
+!endprocedure
+
+!procedure $s_builtin($id, $t, $w)
+$card($id, $t, $w, builtin)
+!endprocedure
+
+!procedure $s_pkg($id, $t, $w)
+$card($id, $t, $w, pkg)
+!endprocedure
+
+!procedure $s_cfg($id, $t, $w)
+$card($id, $t, $w, cfg)
+!endprocedure
+
+!procedure $s_custom($id, $t, $w)
+$card($id, $t, $w, custom)
+!endprocedure
+
+!procedure $s_opt($id, $t, $w)
+$card($id, $t, $w, opt)
+!endprocedure
+
+!procedure $s_mcp($id, $t, $w)
+$card($id, $t, $w, mcp)
+!endprocedure
+
+!procedure $s_docs($id, $t, $w)
+$card($id, $t, $w, docs)
+!endprocedure
+
+!procedure $s_policy($id, $t, $w)
+$card($id, $t, $w, policy)
+!endprocedure

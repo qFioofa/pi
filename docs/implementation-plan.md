@@ -131,8 +131,9 @@ https://www.npmjs.com/package/@narumitw/pi-statusline
 - Добавить пакет.
 - Создать `src/agent/pi-statusline.json` (путь
   `~/.pi/agent/pi-statusline.json`).
-- Профиль `Balanced` или `Detailed`: model, thinking, cwd, branch, tools,
-  context, tokens, cache, cost, time.
+- Custom-профиль: только `tools` и `time`. Model/thinking/cwd/branch/context,
+  стоимость и MCP уже показывает правая панель `pi-board`, поэтому footer
+  не дублирует их.
 - Не ставить второй footer: `pi-powerline-footer` — только альтернатива.
 
 Трим: убрать лишние сегменты через `/statusline settings`; `Minimal` для
@@ -474,7 +475,7 @@ src/agent/skills/plantuml/SKILL.md
 src/agent/
 ├── settings.json              # packages, extensions, skills, prompts
 ├── AGENTS.md                  # правила plan/act/verify, ask, grounding, output
-├── mcp.json                   # Context7, deferred exposure
+├── mcp.json                   # Context7 (deferred) + jira/bookworm HTTP + aas stdio
 ├── keybindings.json           # nVim-подобные бинды
 ├── extensions/
 │   ├── _shared/features.ts    # реестр фич, allowlist, состояние
@@ -500,8 +501,7 @@ docs/implementation-plan.md    # этот файл
   конфиги. Симлинчим отдельные файлы/каталоги, а не весь каталог.
 - `docs/rendered/` — единственный каталог, куда пишет `pi-board`.
 - `pi-board.json` — runtime-состояние в `~/.pi/agent`, не коммитится.
-- Phase 2 добавит `workflows/settings.json` и `pi-statusline.json`; сейчас их
-  в дереве нет.
+- `pi-statusline.json` добавлен; `workflows/settings.json` — Phase 2.
 
 ## 6. Фазы внедрения
 
@@ -579,25 +579,72 @@ docs/implementation-plan.md    # этот файл
 
 Сделано (Phase 0–1):
 
-- `src/agent/extensions/pi-board`: `/quick`, `/board`, статус, context-widget,
-  tool `plantuml`, переключатели фич.
+- `src/agent/extensions/pi-board`: `/quick`, `/board`, `/menu`, `/sidebar`,
+  `/chatbar`, `/categories`, `/parallel`, `/mode`, `/graph`, `/ask`, статус.
+  Fullscreen в три колонки: rail 24 (session + which-key группы, mode-pill,
+  braille-кот на `idle`/`thinking`/`working`/`done`/`error`: 11×8 клеток,
+  22×32 точки, дыхание/моргание/уши/хвост; кошачьи дела — сонный loaf,
+  настороженная стойка, игра с клубком, замес теста, шипящая выгнутая
+  спина; `PI_GLYPHS=0` — ASCII fallback), центр —
+  чат, sidebar 32 с левой линией `│` (mode/model/branch/msgs,
+  ctx/cost/cpu/ram/tools/think, mcp, last). `ram` — `/proc/meminfo` +
+  RSS самого процесса Pi (`process.memoryUsage()`). Над чатом —
+  центрированная стартовая карточка с mode-flow build→plan→read→strict и
+  пунктами model/project/scope/keys/agents. Ввод — opencode-style
+  `CustomEditor`: рамка `╭─ <mode> ─╮`, `❯`, фон; цвет рамки и фон
+  меняются вместе с MODE; история/autocomplete/submit/мышь сохранены.
+  Левая панель — навигатор категорий: `[`/`]`, `enter`, `/categories`,
+  leader `u l`; leader — `space` (fallback `ctrl+;`); `/parallel`
+  (leader `i p`) — composer параллельных агентов, запускает `/workflows`.
+  Плавающие окна `/mode`, `/graph`, `/ask`, `/trim`, `/quick`, `/parallel` —
+  в crimson-рамке, ответы по центру; `/mode` без аргумента — picker,
+  `/graph` — граф, `/ask`/`board_ask` — вопросы (внизу ряда `submit` /
+  `write` / `cancel`, `write` дописывает заметку к ответу), tool `plantuml`.
+  Branch/scope не дублируются в rail; футер убран. Vim scroll:
+  `ctrl+e/y`, `ctrl+d/u`, `ctrl+f/b`, `gg`/`G`. `tab` (и при набранном
+  сообщении, кроме открытого autocomplete) и `P` в `/quick` циклят
+  build/plan/read/strict. Нативный `HStack`
+  (`setLayoutRoot`); overlay только у плавающего окна проекта
+  (`⌂ проект · сессия`, `top-center`, `nonCapturing`); переключатели фич.
 - `src/agent/extensions/pi-trim`: `/trim off|strict|read|plan|status`.
 - `src/agent/extensions/_shared/features.ts`: реестр фич, allowlist, состояние
   в `~/.pi/agent/pi-board.json`.
 - `keybindings.json`: nVim-подобные бинды; панель повторяет which-key группы.
 - `AGENTS.md`, `prompts/`, `skills/plantuml/`.
-- `settings.json`: Phase 1 пакеты pinned; `mcp.json`: Context7.
+- `settings.json`: Phase 1 пакеты pinned; `mcp.json`: Context7 (deferred),
+  jira/bookworm (HTTP localhost), aas (stdio).
 - `nix/hm-module.nix`: симлинки на новые файлы и `pkgs.plantuml`.
+- `src/agent/extensions/pi-model`: выбранная модель переживает сессии
+  (`~/.pi/agent/pi-model.json`, `/model-forget`); `settings.json` для этого
+  не пишется.
+- `src/agent/extensions/pi-continue`: `/continue` и `/cont` (leader `i c`)
+  продолжают задачу без пересказа контекста; при активном стриме
+  сообщение уходит `followUp`.
+- `@quintinshaw/pi-dynamic-workflows@3.15.3` (Phase 2, S1): конфиг
+  `src/agent/workflows/{settings,model-tiers}.json` линкуется в
+  `~/.pi/workflows/`; бюджеты 400k/10 мин на агента, concurrency 6,
+  retries 1, `defaultEffort: off`; tiers `small/medium/big` →
+  `omniroute/auto/best-{fast,coding,reasoning}`; tools
+  `workflow`/`workflow_control`, команды `/workflows*`, `/deep-research`,
+  `/code-review`, `/codebase-audit`, `/multi-perspective`,
+  `/adversarial-review`; шаблон `prompts/orchestrate.md` и правило в
+  `AGENTS.md`.
 
 Проверено:
 
 - расширения загружаются через jiti с mock `ExtensionAPI`;
-- панель рендерится, `j`/`space`/`?`/`esc` работают, `P` меняет профиль;
+- панель рендерится, `j`/`space`/`?`/`esc` работают, `P`/`tab` меняют режим;
 - tool `plantuml` рендерит SVG через локальный `plantuml`;
 - `pi --print` с временным `--agent-dir` стартует без ошибок;
-- JSON валиден, `nix-instantiate --parse` проходит.
+- JSON валиден, `nix-instantiate --parse` проходит;
+- `pi-model`: startup восстанавливает модель, `resume`/`fork`/`reload` и
+  явный `--model` её не перетирают;
+- workflows: smoke-воркфлоу из 2 parallel-агентов вернул `alpha|beta`
+  (7 296 токенов); tier `small` реально ушёл в `auto/best-fast:low`,
+  untagged — в `auto/best-coding:medium`; `loadWorkflowSettings()` отдаёт
+  все ключи из репозитория.
 
-Дальше: Phase 2 — `pi-dynamic-workflows`, `pi-rewind`, plan-mode; затем
+Дальше: Phase 2 — `pi-rewind`, plan-mode; затем
 Phase 3 — `pi-lens`, permissions.
 
 ## Приложение A. Индекс пунктов Mindmap

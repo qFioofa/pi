@@ -1,0 +1,12 @@
+{
+  "keywordTriggerEnabled": true,
+  "defaultEffort": "off",
+  "defaultConcurrency": 6,
+  "defaultAgentRetries": 1,
+  "defaultTokenBudget": 400000,
+  "defaultAgentTimeoutMs": 600000,
+  "progressPanelMode": "compact",
+  "progressPanelMaxAgents": 6,
+  "inheritMainModel": false,
+  "persistAgentSessions": false
+}

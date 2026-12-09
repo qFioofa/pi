@@ -62,6 +62,335 @@
           "reasoning": true,
           "contextWindow": 1000000,
           "maxTokens": 32768
+        },
+        {
+          "id": "opencode-go/glm-5.2",
+          "name": "Built-in GLM-5.2",
+          "reasoning": true,
+          "contextWindow": 1000000,
+          "maxTokens": 131072
+        },
+        {
+          "id": "opencode-go/glm-5.2-high",
+          "name": "Built-in GLM-5.2 (high effort)",
+          "reasoning": true,
+          "contextWindow": 1000000,
+          "maxTokens": 131072
+        },
+        {
+          "id": "opencode-go/glm-5.2-max",
+          "name": "Built-in GLM-5.2 (max effort)",
+          "reasoning": true,
+          "contextWindow": 1000000,
+          "maxTokens": 131072
+        },
+        {
+          "id": "opencode-go/kimi-k2.7-code",
+          "name": "Built-in Kimi K2.7 Code",
+          "reasoning": true,
+          "contextWindow": 262144,
+          "maxTokens": 262144
+        },
+        {
+          "id": "opencode-go/qwen3.6-plus",
+          "name": "Built-in Qwen3.6 Plus",
+          "reasoning": true,
+          "contextWindow": 1000000,
+          "maxTokens": 65536
+        },
+        {
+          "id": "opencode-go/glm-5.1",
+          "name": "Built-in GLM-5.1",
+          "reasoning": true,
+          "contextWindow": 200000,
+          "maxTokens": 128000
+        },
+        {
+          "id": "opencode-go/kimi-k2.6",
+          "name": "Built-in Kimi K2.6",
+          "reasoning": true,
+          "contextWindow": 262144,
+          "maxTokens": 262144
+        },
+        {
+          "id": "opencode-go/kimi-k3",
+          "name": "Built-in Kimi K3",
+          "reasoning": true,
+          "contextWindow": 1048576,
+          "maxTokens": 1048576
+        },
+        {
+          "id": "opencode-go/kimi-k3-max",
+          "name": "Built-in Kimi K3 (max effort)",
+          "reasoning": true,
+          "contextWindow": 1048576,
+          "maxTokens": 1048576
+        },
+        {
+          "id": "opencode-go/mimo-v2.5-pro",
+          "name": "Built-in MiMo-V2.5-Pro",
+          "reasoning": true,
+          "contextWindow": 1048576,
+          "maxTokens": 131072
+        },
+        {
+          "id": "opencode-go/mimo-v2.5",
+          "name": "Built-in MiMo-V2.5",
+          "reasoning": true,
+          "contextWindow": 1048576,
+          "maxTokens": 131072
+        },
+        {
+          "id": "opencode-go/mimo-v2.5-high",
+          "name": "Built-in MiMo-V2.5 (high effort)",
+          "reasoning": true,
+          "contextWindow": 1048576,
+          "maxTokens": 131072
+        },
+        {
+          "id": "opencode-go/mimo-v2.5-max",
+          "name": "Built-in MiMo-V2.5 (max effort)",
+          "reasoning": true,
+          "contextWindow": 1048576,
+          "maxTokens": 131072
+        },
+        {
+          "id": "opencode-go/minimax-m3",
+          "name": "Built-in MiniMax M3",
+          "reasoning": true,
+          "contextWindow": 1048576,
+          "maxTokens": 512000
+        },
+        {
+          "id": "opencode-go/minimax-m2.7",
+          "name": "Built-in MiniMax M2.7",
+          "reasoning": true,
+          "contextWindow": 204800,
+          "maxTokens": 131072
+        },
+        {
+          "id": "opencode-go/minimax-m2.5",
+          "name": "Built-in MiniMax M2.5",
+          "reasoning": true,
+          "contextWindow": 204800,
+          "maxTokens": 131072
+        },
+        {
+          "id": "opencode-go/qwen3.7-max",
+          "name": "Built-in Qwen3.7 Max",
+          "reasoning": true,
+          "contextWindow": 1000000,
+          "maxTokens": 65536
+        },
+        {
+          "id": "opencode-go/qwen3.7-plus",
+          "name": "Built-in Qwen3.7 Plus",
+          "reasoning": true,
+          "contextWindow": 1000000,
+          "maxTokens": 65536
+        },
+        {
+          "id": "opencode-go/qwen3.7-plus-high",
+          "name": "Built-in Qwen3.7 Plus (high effort)",
+          "reasoning": true,
+          "contextWindow": 200000,
+          "maxTokens": 32768
+        },
+        {
+          "id": "opencode-go/qwen3.7-plus-max",
+          "name": "Built-in Qwen3.7 Plus (max effort)",
+          "reasoning": true,
+          "contextWindow": 200000,
+          "maxTokens": 32768
+        },
+        {
+          "id": "opencode-go/qwen3.6-plus-high",
+          "name": "Built-in Qwen3.6 Plus (high effort)",
+          "reasoning": true,
+          "contextWindow": 1000000,
+          "maxTokens": 65536
+        },
+        {
+          "id": "opencode-go/qwen3.6-plus-max",
+          "name": "Built-in Qwen3.6 Plus (max effort)",
+          "reasoning": true,
+          "contextWindow": 1000000,
+          "maxTokens": 65536
+        },
+        {
+          "id": "opencode-go/hy3",
+          "name": "Built-in Hunyuan3",
+          "reasoning": true,
+          "contextWindow": 256000,
+          "maxTokens": 32768
+        },
+        {
+          "id": "opencode-go/hy3-none",
+          "name": "Built-in Hunyuan3 (none effort)",
+          "reasoning": true,
+          "contextWindow": 256000,
+          "maxTokens": 32768
+        },
+        {
+          "id": "opencode-go/hy3-low",
+          "name": "Built-in Hunyuan3 (low effort)",
+          "reasoning": true,
+          "contextWindow": 256000,
+          "maxTokens": 32768
+        },
+        {
+          "id": "opencode-go/hy3-high",
+          "name": "Built-in Hunyuan3 (high effort)",
+          "reasoning": true,
+          "contextWindow": 256000,
+          "maxTokens": 32768
+        },
+        {
+          "id": "opencode-go/muse-spark-1.2-contributor",
+          "name": "Built-in Muse Spark 1.2 Contributor",
+          "reasoning": true,
+          "contextWindow": 1048576,
+          "maxTokens": 131072
+        },
+        {
+          "id": "opencode-go/muse-spark-1.2-contributor-minimal",
+          "name": "Built-in Muse Spark 1.2 Contributor (minimal effort)",
+          "reasoning": true,
+          "contextWindow": 1048576,
+          "maxTokens": 131072
+        },
+        {
+          "id": "opencode-go/muse-spark-1.2-contributor-low",
+          "name": "Built-in Muse Spark 1.2 Contributor (low effort)",
+          "reasoning": true,
+          "contextWindow": 1048576,
+          "maxTokens": 131072
+        },
+        {
+          "id": "opencode-go/muse-spark-1.2-contributor-medium",
+          "name": "Built-in Muse Spark 1.2 Contributor (medium effort)",
+          "reasoning": true,
+          "contextWindow": 1048576,
+          "maxTokens": 131072
+        },
+        {
+          "id": "opencode-go/muse-spark-1.2-contributor-high",
+          "name": "Built-in Muse Spark 1.2 Contributor (high effort)",
+          "reasoning": true,
+          "contextWindow": 1048576,
+          "maxTokens": 131072
+        },
+        {
+          "id": "opencode-go/muse-spark-1.2-contributor-xhigh",
+          "name": "Built-in Muse Spark 1.2 Contributor (xhigh effort)",
+          "reasoning": true,
+          "contextWindow": 1048576,
+          "maxTokens": 131072
+        },
+        {
+          "id": "opencode-go/deepseek-v4-pro",
+          "name": "Built-in DeepSeek V4 Pro",
+          "reasoning": true,
+          "contextWindow": 1000000,
+          "maxTokens": 384000
+        },
+        {
+          "id": "opencode-go/deepseek-v4.1-flash",
+          "name": "Imported deepseek-v4.1-flash",
+          "reasoning": true,
+          "contextWindow": 1000000,
+          "maxTokens": 384000
+        },
+        {
+          "id": "opencode-go/glm-5.3",
+          "name": "Imported glm-5.3",
+          "reasoning": true,
+          "contextWindow": 1000000,
+          "maxTokens": 131072
+        },
+        {
+          "id": "opencode-go/grok-4.6",
+          "name": "Imported grok-4.6",
+          "reasoning": true,
+          "contextWindow": 500000,
+          "maxTokens": 500000
+        },
+        {
+          "id": "opencode-go/grok-4.7",
+          "name": "Imported grok-4.7",
+          "reasoning": true,
+          "contextWindow": 500000,
+          "maxTokens": 500000
+        },
+        {
+          "id": "opencode-go/muse-spark-1.3-contributor",
+          "name": "Imported muse-spark-1.3-contributor",
+          "reasoning": true,
+          "contextWindow": 1048576,
+          "maxTokens": 131072
+        },
+        {
+          "id": "opencode-go/glm-5.3-flash",
+          "name": "Imported glm-5.3-flash",
+          "reasoning": true,
+          "contextWindow": 1000000,
+          "maxTokens": 131072
+        },
+        {
+          "id": "opencode-go/omen-alpha",
+          "name": "Imported omen-alpha",
+          "reasoning": true,
+          "contextWindow": 200000,
+          "maxTokens": 32768
+        },
+        {
+          "id": "opencode-go/gpt-5.6-luna",
+          "name": "Imported gpt-5.6-luna",
+          "reasoning": true,
+          "contextWindow": 1050000,
+          "maxTokens": 128000
+        },
+        {
+          "id": "opencode-go/gpt-6-luna",
+          "name": "Imported gpt-6-luna",
+          "reasoning": true,
+          "contextWindow": 1050000,
+          "maxTokens": 128000
+        },
+        {
+          "id": "opencode-go/hy4-preview",
+          "name": "Imported hy4-preview",
+          "reasoning": true,
+          "contextWindow": 1024000,
+          "maxTokens": 64000
+        },
+        {
+          "id": "opencode-go/mimo-v2.6-flash",
+          "name": "Imported mimo-v2.6-flash",
+          "reasoning": true,
+          "contextWindow": 1048576,
+          "maxTokens": 131072
+        },
+        {
+          "id": "opencode-go/mimo-v2.6-pro",
+          "name": "Imported mimo-v2.6-pro",
+          "reasoning": true,
+          "contextWindow": 1048576,
+          "maxTokens": 131072
+        },
+        {
+          "id": "opencode-go/longcat-2.0",
+          "name": "Imported longcat-2.0",
+          "reasoning": true,
+          "contextWindow": 1000000,
+          "maxTokens": 131072
+        },
+        {
+          "id": "opencode-go/longcat-2.5-preview-free",
+          "name": "opencode-go/longcat-2.5-preview-free",
+          "reasoning": true,
+          "contextWindow": 200000,
+          "maxTokens": 32768
         }
       ]
     }

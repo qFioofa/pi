@@ -6,6 +6,32 @@
       "description": "Current library documentation and code examples",
       "exposure": "deferred",
       "timeout": 30
+    },
+    "jira": {
+      "type": "http",
+      "url": "http://localhost:8765/mcp",
+      "enabled": true
+    },
+    "bookworm": {
+      "type": "http",
+      "url": "http://localhost:9292/mcp",
+      "enabled": true
+    },
+    "aas": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "/home/qFioofa/agentic-awesome-skills/tools/bin/aas-mcp.js"
+      ],
+      "enabled": true
+    },
+    "pg-docs": {
+      "type": "http",
+      "url": "https://mcp.tigerdata.com/docs",
+      "description": "TigerData/Timescale Postgres docs",
+      "exposure": "deferred",
+      "enabled": true,
+      "timeout": 30
     }
   }
 }

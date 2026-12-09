@@ -8,7 +8,9 @@
 [`implementation-plan.md`](./implementation-plan.md).
 
 Диаграммы: [`board-raw.puml`](./board-raw.puml) — исходная доска,
-[`board.puml`](./board.puml) — карта решений.
+[`board.puml`](./board.puml) — mindmap решений,
+[`board-categories.puml`](./board-categories.puml) — панели по категориям
+(цвет карточки = статус механизма; слой темы — [`panels/`](./panels/README.md)).
 
 «Best practices нейросетей» здесь — практики агентных LLM: экономия контекста,
 plan → act → verify, изоляция subagents, детерминированный граф, чекпоинты,
@@ -47,6 +49,10 @@ plan → act → verify, изоляция subagents, детерминирова�
 Статусы: `built-in` — уже есть в Pi; `package` — готовый пакет; `config` —
 правило/шаблон/скилл; `custom` — минимальный `pi-board`; `optional` —
 необязательно.
+
+Порядок и цвет карточек в `board-categories.puml` берутся отсюда: панель =
+категория, карточка = пункт, цвет = статус (палитра в
+[`panels/README.md`](./panels/README.md)).
 
 ### Наблюдаемость и состояние
 
@@ -174,7 +180,10 @@ src/agent/extensions/pi-board/
 
 Функции:
 
-- **Статус-сегменты**: токены (`ctx.getContextUsage()`), стоимость по модели,
+- **Статус-сегменты**: токены (`ctx.getContextUsage()`, тон — `ctxTone` из
+  `_shared/ctx.ts`: доля бюджета compact, green ≤50k → yellow 150k →
+  red ≥250k при окне 1M), `compactAt(window)` = `min(300k, 60% окна)` —
+  от него же срабатывает `pi-compact`, стоимость по модели,
   время, CPU (`/proc/loadavg`), MCP-здоровье (`pi.getMcpServers()`),
   бейдж `config` / `project` по `pi.getSettings()` и project trust.
 - **`/board`**: краткая сводка карты и ссылка на `docs/board-map.md`.
