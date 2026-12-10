@@ -12,14 +12,30 @@
     "enabled": true,
     "keepRecentTokens": 20000,
     "modelOverrides": {
-      "omniroute/auto/best-coding": { "reserveTokens": 750000 },
-      "omniroute/auto/best-reasoning": { "reserveTokens": 750000 },
-      "omniroute/auto/best-fast": { "reserveTokens": 750000 },
-      "omniroute/auto/best-free": { "reserveTokens": 700000 },
-      "omniroute/auto/deepseek": { "reserveTokens": 700000 },
-      "omniroute/auto/qwen": { "reserveTokens": 700000 },
-      "omniroute/auto/glm": { "reserveTokens": 700000 },
-      "omniroute/auto/kimi": { "reserveTokens": 748576 }
+      "omniroute/auto/best-coding": {
+        "reserveTokens": 750000
+      },
+      "omniroute/auto/best-reasoning": {
+        "reserveTokens": 750000
+      },
+      "omniroute/auto/best-fast": {
+        "reserveTokens": 750000
+      },
+      "omniroute/auto/best-free": {
+        "reserveTokens": 700000
+      },
+      "omniroute/auto/deepseek": {
+        "reserveTokens": 700000
+      },
+      "omniroute/auto/qwen": {
+        "reserveTokens": 700000
+      },
+      "omniroute/auto/glm": {
+        "reserveTokens": 700000
+      },
+      "omniroute/auto/kimi": {
+        "reserveTokens": 748576
+      }
     }
   },
   "defaultProvider": "omniroute",
@@ -41,7 +57,8 @@
     "extensions/pi-model",
     "extensions/pi-continue",
     "extensions/pi-compact",
-    "extensions/pi-guard"
+    "extensions/pi-guard",
+    "extensions/pi-sandbox"
   ],
   "skills": [
     "skills"
@@ -53,6 +70,8 @@
   "extensionChangelogVersions": {
     "{\"source\":\"npm:pi-context-view@0.9.0\",\"scope\":\"user\"}": "0.9.0",
     "{\"source\":\"npm:@tmustier/pi-usage-extension@0.10.2\",\"scope\":\"user\"}": "0.10.2",
-    "{\"source\":\"npm:pi-web-access@0.48.0\",\"scope\":\"user\"}": "0.48.0"
+    "{\"source\":\"npm:pi-web-access@0.48.0\",\"scope\":\"user\"}": "0.48.0",
+    "{\"source\":\"npm:@tintinweb/pi-subagents@0.26.3\",\"scope\":\"user\"}": "0.26.3",
+    "{\"source\":\"npm:@narumitw/pi-lsp@0.49.14\",\"scope\":\"user\"}": "0.49.14"
   }
 }

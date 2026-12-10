@@ -41,6 +41,7 @@ import {
   type FeatureId,
   type TrimProfile,
 } from "../_shared/features.ts";
+import { SANDBOX_ROOT, isSandboxed } from "../_shared/sandbox.ts";
 import { arrowAlias } from "../_shared/keys.ts";
 import {
   CRIMSON,
@@ -103,10 +104,10 @@ const MODE_HEX: Record<TrimProfile, string> = {
 };
 
 const MODE_HINT: Record<TrimProfile, string> = {
-  off: "all tools",
-  plan: "read-only + plan",
-  read: "read-only",
-  strict: "core + enabled",
+  off: "all tools, writes anywhere",
+  plan: "bash + /tmp/pi writes",
+  read: "read + edits in /tmp/pi",
+  strict: "core + enabled, /tmp/pi",
 };
 
 const THINKING_COLOR: Record<string, ThemeColor> = {
@@ -124,6 +125,13 @@ const RAIL_WIDTH = 24;
 const SIDE_WIDTH = 32;
 const RAIL_MIN_COLS = 120;
 const SIDE_MIN_COLS = 100;
+/**
+ * The left rail is off in this build: the column is not laid out and its keys
+ * stay inert. The panel itself is untouched — `railRender`, `navRows`, the
+ * category overlay and `/chatbar` all remain — so `PI_RAIL=1` brings it back
+ * without a code change.
+ */
+const RAIL_ENABLED = process.env.PI_RAIL === "1";
 
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SPIN_MS = 160;
@@ -422,6 +430,16 @@ export default function piBoard(pi: ExtensionAPI) {
   let sessionName = "";
   let footerHidden = false;
   let categoryCursor = 0;
+
+  /**
+   * Single source of truth for the left rail column: never laid out unless
+   * `PI_RAIL=1`, and only when the terminal is wide (and tall) enough for it.
+   * Everything else — rendering, nav rows, `[`/`]`, `/chatbar` — keys off this.
+   */
+  function railFits(width: number, height: number): boolean {
+    return RAIL_ENABLED && chatVisible && width >= RAIL_MIN_COLS && height >= 30;
+  }
+
   // Floating project window (non-capturing overlay, pinned above the session).
   let pillText = "";
   let pillTop = "";
@@ -816,10 +834,10 @@ export default function piBoard(pi: ExtensionAPI) {
     if (!uiTui || !lastCtx || lastCtx.mode !== "tui") return;
     // Only the three-column fullscreen layout has a stable top row to pin against.
     if (!isViewportTUI(uiTui) || uiTui.mode !== "fullscreen") return;
-    const columns = uiTui.terminal.columns;
+    const { columns, rows } = uiTui.terminal;
     // Keep the chip inside the chat column so it never covers rail or sidebar.
     const reserved =
-      (chatVisible && columns >= RAIL_MIN_COLS ? RAIL_WIDTH : 0) +
+      (railFits(columns, rows) ? RAIL_WIDTH : 0) +
       (sideVisible && columns >= SIDE_MIN_COLS ? SIDE_WIDTH : 0);
     const room = Math.max(12, columns - reserved - 2);
     // Two columns of the room belong to the frame, the rest to the segments.
@@ -1117,8 +1135,7 @@ export default function piBoard(pi: ExtensionAPI) {
             basis: RAIL_WIDTH,
             grow: 0,
             shrink: 0,
-            visible: (viewport) =>
-              chatVisible && viewport.width >= RAIL_MIN_COLS && viewport.height >= 30,
+            visible: (viewport) => railFits(viewport.width, viewport.height),
           },
           { component: layoutOriginal, basis: 0, grow: 1, shrink: 1, minSize: 1 },
           {
@@ -1211,7 +1228,9 @@ export default function piBoard(pi: ExtensionAPI) {
                   ]
                 : [
                     { key: "space", label: "leader" },
-                    { key: "[ ]", label: "category" },
+                    // Category keys only steer the rail, so they are hinted only
+                    // when the rail column exists.
+                    ...(RAIL_ENABLED ? [{ key: "[ ]", label: "category" }] : []),
                     { key: G.enter || "enter", label: "send" },
                     { key: G.next || "tab", label: modeLabel(state.profile) },
                     { key: "ctrl+space", label: "cmds" },
@@ -1251,6 +1270,10 @@ export default function piBoard(pi: ExtensionAPI) {
   ) {
     if (!ctx.hasUI || ctx.mode !== "tui") {
       ctx.ui.notify("chat panel requires TUI mode", "warning");
+      return;
+    }
+    if (!RAIL_ENABLED) {
+      ctx.ui.notify("left panel is off in this build (PI_RAIL=1 brings it back)", "warning");
       return;
     }
     if (action === "show") chatVisible = true;
@@ -1736,7 +1759,10 @@ export default function piBoard(pi: ExtensionAPI) {
       item(
         G.quick || "*",
         "keys",
-        theme.fg("muted", "space leader · [ ] category · ctrl+space cmds"),
+        theme.fg(
+          "muted",
+          RAIL_ENABLED ? "space leader · [ ] category · ctrl+space cmds" : "space leader · ctrl+space cmds",
+        ),
       ),
       item(
         G.categories || "=",
@@ -2614,7 +2640,11 @@ export default function piBoard(pi: ExtensionAPI) {
 
       const format = params.format === "png" ? "png" : "svg";
       const name = safeName(params.name);
-      const outDir = join(ctx.cwd, "docs", "rendered");
+      // Outside build the diagram is a write like any other: it lands in the
+      // sandbox, so /mode plan can still draw without dirtying docs/rendered.
+      const outDir = isSandboxed(state.profile)
+        ? join(SANDBOX_ROOT, "docs", "rendered")
+        : join(ctx.cwd, "docs", "rendered");
       const tempDir = mkdtempSync(join(tmpdir(), "pi-board-"));
       const input = join(tempDir, `${name}.puml`);
 
@@ -2741,7 +2771,7 @@ export default function piBoard(pi: ExtensionAPI) {
       tickTimer = setInterval(() => {
         if (!uiTui || !isViewportTUI(uiTui) || uiTui.mode !== "fullscreen") return;
         const { columns, rows } = uiTui.terminal;
-        const left = chatVisible && columns >= RAIL_MIN_COLS && rows >= 30;
+        const left = railFits(columns, rows);
         const right = sideVisible && columns >= SIDE_MIN_COLS && rows >= 28;
         syncProjectPill();
         const run = lastCtx ? runState(lastCtx) : "idle";
@@ -2781,8 +2811,7 @@ export default function piBoard(pi: ExtensionAPI) {
         if (scrollable && text === "") {
           const columns = uiTui?.terminal.columns ?? 0;
           const rows = uiTui?.terminal.rows ?? 0;
-          const railVisible =
-            chatVisible && columns >= RAIL_MIN_COLS && rows >= 30;
+          const railVisible = railFits(columns, rows);
           if (railVisible && data === "[") {
             categoryCursor = (categoryCursor - 1 + navRows().length) % navRows().length;
             uiTui?.requestRender();

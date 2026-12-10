@@ -55,6 +55,7 @@ in
     home.file.".pi/agent/extensions/pi-compact" = { source = self + "/src/agent/extensions/pi-compact"; force = true; };
     home.file.".pi/agent/extensions/pi-skill" = { source = self + "/src/agent/extensions/pi-skill"; force = true; };
     home.file.".pi/agent/extensions/pi-guard" = { source = self + "/src/agent/extensions/pi-guard"; force = true; };
+    home.file.".pi/agent/extensions/pi-sandbox" = { source = self + "/src/agent/extensions/pi-sandbox"; force = true; };
     home.file.".pi/agent/agents" = { source = self + "/src/agent/agents"; force = true; };
     home.file.".pi/agent/subagents.json" = { source = self + "/src/agent/subagents.json"; force = true; };
     home.file.".pi/agent/pi-lsp.json" = { source = self + "/src/agent/pi-lsp.json"; force = true; };

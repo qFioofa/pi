@@ -34,6 +34,7 @@ ITEMS=(
   extensions/pi-compact
   extensions/pi-skill
   extensions/pi-guard
+  extensions/pi-sandbox
   agents
   subagents.json
   pi-lsp.json

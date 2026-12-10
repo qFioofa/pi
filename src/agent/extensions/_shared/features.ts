@@ -181,7 +181,13 @@ export const FEATURES: FeatureDef[] = [
 
 export const CORE_TOOLS = ["read", "grep", "find", "ls", "edit", "write", "bash"];
 export const READONLY_TOOLS = ["read", "grep", "find", "ls"];
-export const PLAN_TOOLS = [...READONLY_TOOLS, "ask_user_question"];
+/**
+ * Writes stay available in every profile: `pi-sandbox` confines them to
+ * `/tmp/pi` outside build instead of removing the tools, so plan mode can
+ * sketch, run and iterate on a copy without touching the project.
+ */
+export const SANDBOX_WRITE_TOOLS = ["edit", "write"];
+export const READ_TOOLS = [...READONLY_TOOLS, ...SANDBOX_WRITE_TOOLS];
 
 export interface BoardState {
   version: 1;
@@ -271,21 +277,23 @@ export function computeActiveTools(allTools: ToolLike[], state: BoardState): str
   }
 
   const profile = state.profile;
-  if (profile !== "off") {
+  if (profile !== "off" && profile !== "plan") {
     const allow = new Set<string>();
-    if (profile === "strict") {
+    if (profile === "read") {
+      for (const name of READ_TOOLS) allow.add(name);
+      if (featureEnabled(state, "questions")) allow.add("ask_user_question");
+    } else {
       for (const name of CORE_TOOLS) allow.add(name);
       for (const name of enabledToolNames) allow.add(name);
-    } else if (profile === "read") {
-      for (const name of READONLY_TOOLS) allow.add(name);
-      if (featureEnabled(state, "questions")) allow.add("ask_user_question");
-    } else if (profile === "plan") {
-      for (const name of PLAN_TOOLS) allow.add(name);
     }
     for (const name of [...active]) {
       if (!allow.has(name)) active.delete(name);
     }
   }
+  // plan keeps build's toolset: running tests, `rg` and the renderer is the
+  // point of planning, and `pi-sandbox` — not a missing tool — is what keeps
+  // /tmp/pi the only writable place. Removing bash here is what made the old
+  // plan mode read-only and useless.
 
   return [...active];
 }

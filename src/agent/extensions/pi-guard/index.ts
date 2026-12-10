@@ -7,10 +7,14 @@
  * adds the one opencode behaviour that actually mattered — destructive bash
  * commands stop and ask instead of running because the model felt confident.
  *
- *   deny   `rm -rf *`, `kamal setup*`, `terraform apply*`, `kubectl delete*`,
- *          `kamal server bootstrap*`
+ *   deny   `kamal setup*`, `kamal server bootstrap*`, `terraform apply*`,
+ *          `kubectl delete*`
  *   ask    `git push*`, `kamal deploy*`, `git reset --hard*`,
  *          `docker system prune*`, `rails db:drop*`
+ *
+ * `rm -rf` is deliberately absent: outside build the path boundary in
+ * `extensions/pi-sandbox` already refuses deletes that reach the project, and
+ * inside build the user asked for the delete to run instead of prompting.
  *
  * It also carries opencode's `tool_output` ceiling: a tool result longer than
  * `maxLines`/`maxBytes` is cut with a note naming the guard, so a runaway `cat`
@@ -41,8 +45,6 @@ interface GuardState {
 }
 
 const RULES: Rule[] = [
-  { glob: "rm -rf *", action: "deny", note: "recursive force delete" },
-  { glob: "rm -fr *", action: "deny", note: "recursive force delete" },
   { glob: "kamal setup*", action: "deny", note: "provisions remote servers" },
   { glob: "kamal server bootstrap*", action: "deny", note: "provisions remote servers" },
   { glob: "terraform apply*", action: "deny", note: "applies infrastructure changes" },

@@ -13,11 +13,21 @@
 ## Safety
 
 - Never print or commit secrets (`.env`, keys, tokens, credentials).
-- Destructive commands (`rm -rf`, `git push`, `kamal setup`, `terraform apply`,
+- Destructive commands (`git push`, `kamal setup`, `terraform apply`,
   `kubectl delete`) require explicit user confirmation — `extensions/pi-guard`
   спрашивает или блокирует их на уровне `tool_call`, поэтому правило не
   зависит от того, прочитал ли его модель. `/guard status` показывает правила,
-  `/guard off` снимает на сессию. Без UI такой вызов запрещается.
+  `/guard off` снимает на сессию. Без UI такой вызов запрещается. `rm -rf` из
+  правил убран: в build он выполняется сразу, а в plan/read/strict путь вне
+  `/tmp/pi` отсекает `pi-sandbox`.
+- Граница записи — режим, не просьба. `plan`, `read`, `strict` пишут только
+  внутрь `/tmp/pi` (переопределяется `PI_SANDBOX`): `edit`/`write`,
+  `lsp_fix(write)`, `plantuml` и bash-команды (`>`, `rm`, `mv`, `cp`, `tee`,
+  `mkdir`, `sed -i`, `git`-писатели, форматтеры, `find -delete`, `dd`,
+  `tar -x`) с целью вне песочницы блокируются с путём и подсказкой
+  `cp … /tmp/pi/`. Проект правится только в `build` (`/mode build`), и это
+  решение человека. Инварианты — `node scripts/sandbox-check.mts`,
+  статус — `/sandbox`.
 - Database work is read-only by default: `SELECT`/`EXPLAIN` only. Any DDL or
   `UPDATE`/`DELETE` needs a dry-run and explicit approval.
 
@@ -194,9 +204,18 @@
   `ctrl+f/b` — страница, `gg`/`G` — верх/низ (когда редактор пуст).
 - Панели встроены в нативный layout Pi через `HStack` (`setLayoutRoot`);
   overlay только у плавающего окна проекта (`⌂ проект · сессия`, anchor
-  `top-center`, `nonCapturing`). Чат не перекрывается. Rail скрывается
-  меньше 120 колонок (или высоты 30), sidebar — меньше 100 (высоты 28).
-- `/trim off|strict|read|plan|status` — allowlist инструментов.
+  `top-center`, `nonCapturing`). Чат не перекрывается. Rail в этой сборке
+  выключен (`RAIL_ENABLED`, только `PI_RAIL=1` включает снова): колонка не
+  раскладывается, `[`/`]` молчат, `/chatbar` отвечает отказом — но сам код
+  панели (`railRender`, `navRows`, оверлей категорий) на месте. Когда включён,
+  rail скрывается меньше 120 колонок (или высоты 30), sidebar — меньше 100
+  (высоты 28). Единственная точка правды — `railFits(width, height)`.
+- `/trim off|strict|read|plan|status` — allowlist инструментов; `plan` не
+  урезает набор (он равен build, иначе нечем планировать), `read` — чтение
+  плюс правки в песочнице, `strict` — core + включённые фичи; писать в
+  проект умеет только `build`.
+- `/sandbox [status]` — корень песочницы, режим, что именно гардит
+  `extensions/pi-sandbox` (`_shared/sandbox.ts`).
 - `/guard status|on|off|output on|off|list|limits <N>` — permission-гейт bash и
   потолок tool-output (600 строк / 30k байт); состояние — `pi-guard.json`.
 - Промпты `/think /ui /gems /db /deploy-check` — порт opencode-команд

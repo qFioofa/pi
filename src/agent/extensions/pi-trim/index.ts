@@ -11,10 +11,10 @@ import { registerLeader } from "../_shared/leader.ts";
 const PROFILES: TrimProfile[] = ["off", "strict", "read", "plan"];
 
 const HELP: Record<TrimProfile, string> = {
-  off: "all configured tools",
-  strict: "core tools + enabled features",
-  read: "read, grep, find, ls (+ questions)",
-  plan: "read, grep, find, ls, ask_user_question",
+  off: "all configured tools, writes anywhere",
+  strict: "core tools + enabled features, writes only in /tmp/pi",
+  read: "read, grep, find, ls (+ questions), writes only in /tmp/pi",
+  plan: "build's tools, writes only in /tmp/pi",
 };
 
 export default function piTrim(pi: ExtensionAPI) {

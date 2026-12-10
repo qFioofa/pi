@@ -2,7 +2,7 @@
 ' Граф переходов режимов pi-board. Цвета — из panels/palette.puml (тема opencode).
 !include panels/palette.puml
 
-title Pi — граф переходов режимов\n<size:11><color:$muted>tab циклит build → plan → read → strict → build; /mode открывает picker</color></size>
+title Pi — граф переходов режимов\n<size:11><color:$muted>tab циклит build → plan → read → strict → build; /mode открывает picker; plan/read/strict пишут только в /tmp/pi</color></size>
 
 skinparam backgroundColor $bg
 skinparam defaultFontName "DejaVu Sans"
@@ -19,10 +19,10 @@ skinparam state {
   FontSize 13
 }
 
-state "build\n<size:10><color:$muted>all tools</color></size>" as build
-state "plan\n<size:10><color:$muted>read-only + plan</color></size>" as plan
-state "read\n<size:10><color:$muted>read-only</color></size>" as read
-state "strict\n<size:10><color:$muted>core + enabled</color></size>" as strict
+state "build\n<size:10><color:$muted>all tools, writes anywhere</color></size>" as build
+state "plan\n<size:10><color:$muted>bash + /tmp/pi writes</color></size>" as plan
+state "read\n<size:10><color:$muted>read + /tmp/pi writes</color></size>" as read
+state "strict\n<size:10><color:$muted>core + enabled, /tmp/pi</color></size>" as strict
 
 [*] --> build
 build --> plan : tab
@@ -33,14 +33,15 @@ strict --> build : tab
 note bottom of build
   /graph — граф переходов
   /mode  — интерактивный picker
+  /sandbox — корень песочницы и правила
   /ask   — вопрос с вариантами
 end note
 
 legend right
-  <color:$success>■</color> build   all tools
-  <color:$tide>■</color> plan    read-only + plan
-  <color:$warning>■</color> read    read-only
-  <color:$error>■</color> strict  core + enabled
+  <color:$success>■</color> build   all tools, writes anywhere
+  <color:$tide>■</color> plan    bash + /tmp/pi writes
+  <color:$warning>■</color> read    read + /tmp/pi writes
+  <color:$error>■</color> strict  core + enabled, /tmp/pi
 endlegend
 
 @enduml

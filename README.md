@@ -25,6 +25,7 @@ src/
     │   ├── _shared/cat.ts     # состояния кота + ASCII-fallback
     │   ├── _shared/overlay.ts # crimson-рамка + центрированный select
     │   ├── _shared/leader.ts  # nVim <leader>xy: реестр действий + which-key
+    │   ├── _shared/sandbox.ts # граница записи: пути + эвристики команд
     │   ├── _shared/ctx.ts     # бюджет 300k: compactAt, ctxTone, ctxShare, ctxMeter
     │   ├── _shared/palette.ts # сгенерирован theme-sync: OC для rail/chips/чата
     │   ├── pi-board/index.ts  # /quick, /mode, панели, plantuml
@@ -34,6 +35,7 @@ src/
     │   ├── pi-compact/index.ts  # auto-compact на 300k (или 60% окна)
     │   ├── pi-skill/index.ts  # skill-чип над вводом вместо автоотправки
     │   ├── pi-guard/index.ts  # permission-гейт bash + потолок tool-output
+    │   ├── pi-sandbox/index.ts # запись только в /tmp/pi вне build
     │   └── pi-trim/index.ts   # /trim profiles
     ├── agents/                # pi-subagents: architect, reviewer, ui-designer, db-optimizer
     ├── prompts/               # plan, clarify, orchestrate, output, think, ui, gems, db, deploy-check
@@ -55,6 +57,7 @@ scripts/
 ├── models-sync.mjs            # opencode.jsonc + OmniRoute /v1/models → src/agent/models.json
 ├── lsp-sync.mjs               # встроенный каталог pi-lsp → src/agent/pi-lsp.json
 ├── skill-chip.mts             # инварианты skill-чипа (перехват /skill:)
+├── sandbox-check.mts          # инварианты границы записи (/tmp/pi)
 └── deploy.sh                  # деплой в ~/.pi/agent без Nix
 docs/
 ├── board.puml                 # mindmap решений
@@ -101,9 +104,13 @@ Vim-скролл чата (когда редактор пуст): `ctrl+e/y` —
 `ctrl+d/u` — полстраницы, `ctrl+f/b` — страница, `gg`/`G` — верх/низ.
 
 `/mode` без аргумента открывает интерактивный выбор режима с графом
-переходов; `/mode build|plan|read|strict|next` переключает явно (build = все
-tools, plan/read = read-only, strict = core + включённые фичи). `/graph`
-показывает тот же граф переходов, `/ask Вопрос? | Вариант A | Вариант B` —
+переходов; `/mode build|plan|read|strict|next` переключает явно. Режим —
+это граница записи, а не список запрещённых тулов: `build` пишет куда
+угодно, `plan` не урезает набор тулов (планирование — это команды) и
+отличается только песочницей, `read` — чтение плюс правки в песочнице,
+`strict` — core + включённые фичи; все трое пишут только внутрь `/tmp/pi`
+(см. «Песочница записи»). `/graph` показывает тот же граф переходов,
+`/ask Вопрос? | Вариант A | Вариант B` —
 интерактивный вопрос в стиле opencode: под вариантами — ряд
 `submit · write · cancel`, `write` открывает строку ввода и дописывает
 заметку к выбранному варианту, ответ попадает в редактор как
@@ -125,6 +132,44 @@ tools, plan/read = read-only, strict = core + включённые фичи). `/
 дублирует ветку без восстановления промпта), `ctrl+f` — фильтр
 `all` → `you` → `agent`, `esc` — закрыть. Аргумент: `/messages you`,
 `/messages agent`.
+
+### Песочница записи (`/tmp/pi`)
+
+Режим — это граница записи, а не список запрещённых инструментов.
+`build` пишет куда угодно; `plan`, `read` и `strict` пишут только внутрь
+`/tmp/pi` (`PI_SANDBOX` переопределяет корень), а `build` — единственный
+режим, который меняет сам проект, и переключает его человек.
+
+Зачем: plan mode должен уметь запускать команды (`rg`, тесты, `git status`,
+`plantuml`), а не только читать. Раньше он выпадал из allowlist вместе с
+`edit`/`write` и bash; теперь тулы на месте, но цель записи — песочница:
+скопировал файл, поправил копию, прогнал — репозиторий чистый.
+
+Что гардит `extensions/pi-sandbox` (логика — `_shared/sandbox.ts`):
+
+| Вход | Проверка |
+|---|---|
+| `edit`, `write`, `apply_patch`, `lsp_fix(write: true)` | путь после `realpath` (ближайший существующий предок): симлинк из `/tmp/pi` наружу не помогает |
+| `bash` | редиректы `>`/`>>`/`2>`, `rm`/`rmdir`/`mv`/`tee`/`touch`/`mkdir`/`chmod`/`truncate`, `cp`/`ln`/`rsync` (приёмник), `sed -i`/`perl -i`, `git`-писатели (`-C` учитывается), форматтеры с `--fix`/`-a`, установка пакетов (`npm`/`bundle`/`pip`/`apt install`), `find -delete`, `dd of=`, `tar -x`/`unzip`, `sh -c …` рекурсивно |
+| `plantuml` | вне build рисует в `/tmp/pi/docs/rendered` |
+
+Блок возвращает причину и путь: `pi-sandbox · plan mode writes only inside
+/tmp/pi`, а дальше — `cp src/a.rb /tmp/pi/` и работа с копией. Переключаться
+на build модель не может — это выбор пользователя. Инварианты (89 случаев:
+что должно пройти и что должно упереться) гоняются без Pi:
+
+```bash
+node scripts/sandbox-check.mts          # 89 invariants hold
+node scripts/sandbox-check.mts --trace  # каждый разобранный случай
+```
+
+Честные границы: это эвристика по командной строке, а не jail. Inline-код
+интерпретаторов (`python -c`, `node -e`, `ruby -e`) в песочных режимах
+запрещён, потому что путь в нём не виден; установка зависимостей
+(`npm`/`bundle`/`pip`/`apt install`) блокируется по cwd, а кэши компилятора
+и тестов (`target/`, `~/.npm`, `tmp/`) не полицейские — они не меняют
+исходники проекта. Собранный бинарь и MCP-сервер тоже вне проверки:
+граница начинается там, где заканчивается `bash`.
 
 ### Leader (`space`)
 
@@ -490,6 +535,7 @@ Pi, который запущен в системе:
 
 ```bash
 node scripts/skill-chip.mts --rows   # чип: перехват /skill:, transform, ширина
+node scripts/sandbox-check.mts       # запись: 89 случаев «пройдёт / упрётся в /tmp/pi»
 node scripts/cat-preview.mts idle    # кот: кадры, бюджет чернил, --tones = сетка слоёв
 node scripts/models-sync.mjs --check # каталог моделей не разъехался с opencode
 node scripts/lsp-sync.mjs --check    # каталог LSP-серверов не разъехался с pi-lsp
@@ -513,7 +559,8 @@ node scripts/theme-sync.mjs --check  # темы не разъехались с o
 | `agents/{architect,reviewer,ui-designer,db-optimizer}.md` | `src/agent/agents/*.md` — реестр `@tintinweb/pi-subagents`: `tools:` вместо `permission: edit: deny`, `model`+`thinking` вместо `temperature`, `max_turns` вместо `steps`, `skills:` для предполёта |
 | `commands/{think,ui,gems,db,deploy-check}.md` | `src/agent/prompts/*.md` (`$ARGUMENTS` → `${@:-…}`); `review` не дублируется — встроенный `/code-review` (7 углов + verify) сильнее |
 | `skills/{postgres-safety,rails-gem-selection,devops-runbook}` | `src/agent/skills/*` — промпты выше ссылаются на них по имени |
-| `permission` (bash `ask`/`deny`) | `extensions/pi-guard`: `deny` на `rm -rf`, `kamal setup`, `terraform apply*`, `kubectl delete*`; `ask` на `git push*`, `kamal deploy*`, `git reset --hard*`, `docker system prune*`, `rails db:drop*`. `/guard status\|on\|off\|list`; «Allow for this session» запоминает правило до конца сессии; без UI запрещается (fail-safe) |
+| `permission` (bash `ask`/`deny`) | `extensions/pi-guard`: `deny` на `kamal setup`, `terraform apply*`, `kubectl delete*`; `ask` на `git push*`, `kamal deploy*`, `git reset --hard*`, `docker system prune*`, `rails db:drop*`. `rm -rf` убран из правил — его закрывает песочница, а в build он выполняется сразу. `/guard status\|on\|off\|list`; «Allow for this session» запоминает правило до конца сессии; без UI запрещается (fail-safe) |
+| граница записи | `extensions/pi-sandbox` + `_shared/sandbox.ts`: вне build `edit`/`write`/`lsp_fix(write)`/`plantuml` и bash-записи (`>`, `rm`, `mv`, `cp`, `tee`, `mkdir`, `sed -i`, `git`-писатели, форматтеры, `find -delete`, `dd`, `tar -x`) допускаются только внутрь `/tmp/pi`; остальное — block с путём и `cp … /tmp/pi/`. `/sandbox`, инварианты — `node scripts/sandbox-check.mts` |
 | `tool_output` (600 строк / 30k) | тот же `pi-guard`, хук `tool_result`: обрезает с пометкой `[pi-guard] output truncated`. `/guard output on\|off`, `/guard limits <lines>` |
 | `provider.omniroute.models` (~62) | `models.json` — 55 id, генерируется `scripts/models-sync.mjs` из `opencode.jsonc` + живого `/v1/models` (`context_length`, `max_output_tokens`, `capabilities.reasoning`). 8 `auto/*` сохраняются руками; id, которого шлюз не знает, в файл не попадает |
 | `lsp: true` | `@narumitw/pi-lsp` + `pi-lsp.json` — весь встроенный каталог (28 серверов) плюс `ruby-lsp`; `rubocop` исключён (его бинаря нет в PATH, а пользовательский конфиг делает такой промах ошибкой на каждом вызове; ruby-lsp сам берёт RuboCop из бандла проекта) |
