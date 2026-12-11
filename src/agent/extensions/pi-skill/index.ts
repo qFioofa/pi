@@ -199,14 +199,18 @@ export default function piSkill(pi: ExtensionAPI) {
     }
 
     if (!attached) return { action: "continue" };
-    // The line already carries its own skill command — leave it to core.
+    // The line already carries its own skill command — leave it to core, but tell
+    // pi-chat which skill is about to expand so the block can be labelled.
     if (/^\/skill:/.test(text)) {
+      const name = /^\/skill:([^\s]+)/.exec(text)?.[1] ?? "";
+      if (name) pi.events.emit("chat:skill", { name });
       clear(ctx, true);
       return { action: "continue" };
     }
 
     const command = attached;
     clear(ctx, true);
+    pi.events.emit("chat:skill", { name: command.replace(/^skill:/, "") });
     return {
       action: "transform",
       text: text ? `/${command} ${text}` : `/${command}`,

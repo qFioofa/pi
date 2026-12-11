@@ -63,7 +63,7 @@ import {
   type Hint,
   type OcColor,
 } from "../_shared/opencode.ts";
-import { cardLines } from "../_shared/overlay.ts";
+import { cardLines, selectOverlay } from "../_shared/overlay.ts";
 import { compactAt, ctxMeter, ctxShare, ctxTone } from "../_shared/ctx.ts";
 import { catFrameRich, type CatTone } from "../_shared/cat.ts";
 import { bindLeader, openLeader, registerLeader } from "../_shared/leader.ts";
@@ -132,6 +132,25 @@ const SIDE_MIN_COLS = 100;
  * without a code change.
  */
 const RAIL_ENABLED = process.env.PI_RAIL === "1";
+
+/**
+ * Right-hand subagents column. It is not a static panel: it appears only while
+ * the session has agents (running, queued, or finished within `AGENT_KEEP_MS`)
+ * and the terminal is wide enough that the chat still gets a usable column.
+ */
+const AGENT_WIDTH = 30;
+const AGENT_MIN_COLS = 128;
+/** A finished agent keeps its row for this long, then the column disappears. */
+export const AGENT_KEEP_MS = 5 * 60_000;
+/** How often live record details (ctx%, turns, cost) are pulled for the panel. */
+const AGENT_DETAIL_MS = 500;
+/**
+ * How often an idle sidebar gets a real frame. `requestRender()` re-renders the
+ * whole layout tree (chat, rail, sidebar, editor), so a 160 ms tick for the
+ * live cpu/ram numbers kept pi at ~11% CPU on an idle session. Animations still
+ * run at `SPIN_MS`; only the "nothing is animating" case is throttled.
+ */
+const SIDE_TICK_MS = 1000;
 
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SPIN_MS = 160;
@@ -317,6 +336,108 @@ interface PillPart {
   droppable: boolean;
 }
 
+/** `subagents:*` statuses plus the terminal ones the package reports. */
+type AgentStatus = "queued" | "running" | "steered" | "completed" | "aborted" | "stopped" | "error";
+
+const AGENT_ACTIVE = new Set<string>(["queued", "running", "steered"]);
+
+/**
+ * One row of the right-hand subagents column, built from the
+ * `@tintinweb/pi-subagents` event bus plus its manager registry (live ctx%,
+ * turns and compactions live on the record, not on the lifecycle events).
+ */
+export interface AgentView {
+  id: string;
+  type: string;
+  description: string;
+  status: AgentStatus | string;
+  depth: number;
+  startedAt: number;
+  completedAt?: number;
+  durationMs: number;
+  toolUses: number;
+  turns: number;
+  tokens: number;
+  cost: number;
+  compactions: number;
+  ctxPercent: number | null;
+  model?: string;
+  thinking?: string;
+  parentAgentId?: string;
+  workflowId?: string;
+  result?: string;
+  error?: string;
+  updatedAt: number;
+}
+
+/** The subset of the agent-event payload this panel reads. */
+interface AgentEventPayload {
+  id?: string;
+  type?: string;
+  description?: string;
+  status?: string;
+  depth?: number;
+  startedAt?: number;
+  completedAt?: number;
+  durationMs?: number;
+  toolUses?: number;
+  tokens?: { total?: number };
+  usage?: { cost?: { total?: number } };
+  compactionCount?: number;
+  model?: string;
+  thinking?: string;
+  parentAgentId?: string;
+  workflowId?: string;
+  result?: string;
+  error?: string;
+}
+
+function agentStatusTone(status: string): OcColor {
+  switch (status) {
+    case "running":
+      return "accent";
+    case "queued":
+      return "cyan";
+    case "steered":
+      return "blue";
+    case "completed":
+      return "green";
+    case "error":
+      return "red";
+    case "aborted":
+      return "yellow";
+    default:
+      return "muted";
+  }
+}
+
+/** Status mark: a spinner while the agent works, a check when it is done. */
+function agentStatusMark(status: string): string {
+  if (status === "running" || status === "steered") {
+    return SPIN[Math.floor(Date.now() / SPIN_MS) % SPIN.length] || "*";
+  }
+  if (status === "queued") return G.off || "○";
+  if (status === "completed") return G.check || "✓";
+  if (status === "error") return G.cross || "✕";
+  return G.off || "○";
+}
+
+/**
+ * `globalThis[Symbol.for("pi-subagents:manager")]` — the package's documented
+ * cross-package singleton. Optional by design: absent when the package is not
+ * installed or this session filtered it out, and then the panel simply keeps
+ * the event-only fields.
+ */
+function subagentsManager(): { getRecord?: (id: string) => unknown } | undefined {
+  try {
+    return (globalThis as Record<symbol, unknown>)[Symbol.for("pi-subagents:manager")] as
+      | { getRecord?: (id: string) => unknown }
+      | undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Fixed width so the chip does not jitter while the turn timer ticks. */
 function elapsedLabel(ms: number): string {
   const seconds = Math.max(0, ms) / 1000;
@@ -393,6 +514,265 @@ function graphLines(theme: Theme, currentMode: TrimProfile): string[] {
   return lines;
 }
 
+/**
+ * Live subagents model for the right-hand column.
+ *
+ * `@tintinweb/pi-subagents` publishes every agent on the in-process bus
+ * (`subagents:created|started|steered|completed|failed|compacted|usage`) and
+ * keeps the live record in `globalThis[Symbol.for("pi-subagents:manager")]`.
+ * Events carry the lifecycle and lifetime spend; the record adds what the
+ * events do not: the current ctx% and assistant-message count. Both surfaces
+ * are optional — without the package nothing arrives and the column never
+ * shows, so nothing here probes for it.
+ */
+export function liveAgentViews(views: Map<string, AgentView>, now: number): AgentView[] {
+  for (const [id, view] of views) {
+    if (AGENT_ACTIVE.has(view.status)) continue;
+    const ended = view.completedAt ?? view.updatedAt;
+    if (now - ended > AGENT_KEEP_MS) views.delete(id);
+  }
+  const active = (view: AgentView) => (AGENT_ACTIVE.has(view.status) ? 0 : 1);
+  return [...views.values()].sort(
+    (a, b) =>
+      active(a) - active(b) || (b.completedAt ?? b.startedAt) - (a.completedAt ?? a.startedAt),
+  );
+}
+
+/**
+ * Pull live record details for rows the events alone cannot fill. `getRecord`
+ * answers only for this session's own agents, so nested children keep their
+ * event fields — the package hides them from top-level surfaces anyway.
+ * Returns the next allowed probe time.
+ */
+export function enrichAgentViews(
+  views: Map<string, AgentView>,
+  enrichedAt: number,
+  manager: { getRecord?: (id: string) => unknown } | undefined,
+  now: number,
+): number {
+  if (now - enrichedAt < AGENT_DETAIL_MS) return enrichedAt;
+  if (!manager?.getRecord) return now;
+  for (const view of views.values()) {
+    let record: unknown;
+    try {
+      record = manager.getRecord(view.id);
+    } catch {
+      continue;
+    }
+    if (!record || typeof record !== "object") continue;
+    const rec = record as {
+      lifetimeUsage?: { input?: number; output?: number; cacheWrite?: number; cost?: number };
+      compactionCount?: number;
+      session?: {
+        getSessionStats?: () => {
+          assistantMessages?: number;
+          contextUsage?: { percent?: number | null };
+        };
+      };
+    };
+    const usage = rec.lifetimeUsage;
+    if (usage) {
+      const total =
+        Number(usage.input ?? 0) + Number(usage.output ?? 0) + Number(usage.cacheWrite ?? 0);
+      if (total > view.tokens) view.tokens = total;
+      const cost = Number(usage.cost ?? 0) || 0;
+      if (cost > view.cost) view.cost = cost;
+    }
+    if (typeof rec.compactionCount === "number") {
+      view.compactions = Math.max(view.compactions, rec.compactionCount);
+    }
+    let stats:
+      | { assistantMessages?: number; contextUsage?: { percent?: number | null } }
+      | undefined;
+    try {
+      stats = rec.session?.getSessionStats?.();
+    } catch {
+      stats = undefined;
+    }
+    if (!stats) continue;
+    if (typeof stats.assistantMessages === "number") {
+      view.turns = Math.max(view.turns, stats.assistantMessages);
+    }
+    const percent = stats.contextUsage?.percent;
+    view.ctxPercent = typeof percent === "number" ? percent : null;
+  }
+  return now;
+}
+
+/** Merge one `subagents:*` event into the row map; true when it changed a row. */
+export function ingestAgentEvent(
+  views: Map<string, AgentView>,
+  channel: string,
+  data: unknown,
+  now: number = Date.now(),
+): boolean {
+  if (!data || typeof data !== "object") return false;
+  const event = data as AgentEventPayload;
+  if (!event.id) return false;
+  let view = views.get(event.id);
+  if (!view) {
+    view = {
+      id: event.id,
+      type: event.type ?? "agent",
+      description: event.description ?? "",
+      status: event.status ?? "running",
+      depth: event.depth ?? 1,
+      startedAt: event.startedAt ?? now,
+      durationMs: 0,
+      toolUses: 0,
+      turns: 0,
+      tokens: 0,
+      cost: 0,
+      compactions: 0,
+      ctxPercent: null,
+      updatedAt: now,
+    };
+    views.set(event.id, view);
+  }
+  if (event.type) view.type = event.type;
+  if (event.description) view.description = event.description;
+  if (event.status) view.status = event.status;
+  if (event.depth != null) view.depth = event.depth;
+  if (event.startedAt != null) view.startedAt = event.startedAt;
+  if (event.completedAt != null) view.completedAt = event.completedAt;
+  if (event.durationMs != null) view.durationMs = event.durationMs;
+  if (event.toolUses != null) view.toolUses = event.toolUses;
+  if (event.compactionCount != null) {
+    view.compactions = Math.max(view.compactions, event.compactionCount);
+  }
+  const tokens = event.tokens?.total;
+  if (typeof tokens === "number" && tokens > view.tokens) view.tokens = tokens;
+  const cost = Number(event.usage?.cost?.total ?? 0) || 0;
+  if (cost > view.cost) view.cost = cost;
+  if (event.model) view.model = event.model;
+  if (event.thinking) view.thinking = event.thinking;
+  if (event.parentAgentId) view.parentAgentId = event.parentAgentId;
+  if (event.workflowId) view.workflowId = event.workflowId;
+  if (event.result != null) view.result = event.result;
+  if (event.error != null) view.error = event.error;
+  // One `subagents:usage` per assistant message: the closest count to the
+  // package widget's turn counter, available for nested agents too.
+  if (channel === "subagents:usage") view.turns += 1;
+  if (view.completedAt != null) view.durationMs = view.completedAt - view.startedAt;
+  view.updatedAt = now;
+  return true;
+}
+
+/** One agent as a short block: name, status/turns, tokens/ctx%/compactions. */
+export function agentRowLines(theme: Theme, view: AgentView, cell: number): string[] {
+  const active = AGENT_ACTIVE.has(view.status);
+  const tone = agentStatusTone(view.status);
+  const mark = agentStatusMark(view.status);
+  const indent = view.depth > 1 ? "  " : "";
+  const title = theme.style(`${G.cog || "✦"} ${view.type}`, {
+    fg: oc(active ? "text" : "muted"),
+    bold: true,
+  });
+  const status = theme.style(`${mark} ${view.status}`, { fg: oc(tone), bold: active });
+  const turns =
+    view.turns > 0
+      ? theme.style(` ${G.forward || "→"} ${view.turns} turns`, { fg: oc("muted") })
+      : "";
+  const tokens = view.tokens > 0 ? formatTokens(view.tokens) : "—";
+  const pctTone =
+    view.ctxPercent == null
+      ? "muted"
+      : view.ctxPercent >= 85
+        ? "red"
+        : view.ctxPercent >= 70
+          ? "yellow"
+          : "text";
+  const pct = view.ctxPercent == null ? "" : ` · ${Math.round(view.ctxPercent)}%`;
+  const compact = view.compactions > 0 ? ` ↻${view.compactions}` : "";
+  const figures = `${theme.style(tokens, { fg: oc("muted") })}${theme.style(pct, {
+    fg: oc(pctTone),
+  })}${theme.style(compact, { fg: oc("muted") })}`;
+  const lines = [
+    fit(`${indent}${title}`, cell),
+    fit(`  ${status}${turns}`, cell),
+    fit(`  ${figures}`, cell),
+  ];
+  if (view.description) {
+    lines.push(fit(`  ${theme.style(view.description, { fg: oc("dim") })}`, cell));
+  }
+  return lines;
+}
+
+/** Right column: live subagents, row budget from the terminal height. */
+export function agentColumnLines(
+  theme: Theme,
+  width: number,
+  rows: number,
+  views: AgentView[],
+): string[] {
+  const inner = Math.max(1, width - 1);
+  const gutter = theme.style("│", { fg: oc("border") });
+  const lines: string[] = [];
+  const push = (value: string) => lines.push(fit(` ${value}`, inner));
+  const active = views.filter((view) => AGENT_ACTIVE.has(view.status)).length;
+  push(
+    heading(
+      theme,
+      `agents · ${active > 0 ? `${active}/${views.length}` : views.length}`,
+      inner - 1,
+    ),
+  );
+  if (views.length === 0) {
+    push(theme.style("no subagents", { fg: oc("muted") }));
+    return lines.map((line) => `${gutter}${line}`);
+  }
+  const cell = Math.max(1, inner - 1);
+  const budget = Math.max(4, rows - 2);
+  let used = 1;
+  let shown = 0;
+  for (const view of views) {
+    const block = agentRowLines(theme, view, cell);
+    if (used + block.length + 1 > budget) break;
+    for (const line of block) push(line);
+    push("");
+    used += block.length + 1;
+    shown += 1;
+  }
+  if (shown < views.length) {
+    push(
+      theme.style(`+${views.length - shown} more · ${tag(G.cog, "/agent")}`, { fg: oc("muted") }),
+    );
+  }
+  return lines.map((line) => `${gutter}${line}`);
+}
+
+/** Full record for one agent, in the same vocabulary as the sidebar. */
+export function agentDetailLines(theme: Theme, view: AgentView): string[] {
+  const now = Date.now();
+  const lines: string[] = [];
+  lines.push(accent(theme, `${tag(G.cog, "AGENT")} · ${view.type}`));
+  lines.push(theme.fg("text", view.description || "no description"));
+  lines.push("");
+  const row = (label: string, value: string, color?: Color) =>
+    lines.push(kv(theme, label, value, color));
+  row("status", view.status, oc(agentStatusTone(view.status)));
+  row("id", view.id);
+  if (view.depth > 1) row("depth", String(view.depth));
+  if (view.parentAgentId) row("parent", view.parentAgentId);
+  if (view.workflowId) row("workflow", view.workflowId);
+  if (view.model) row("model", `${view.model}${view.thinking ? ` · ${view.thinking}` : ""}`);
+  row("turns", String(view.turns));
+  row("tools", String(view.toolUses));
+  row("tokens", formatTokens(view.tokens));
+  if (view.cost > 0) row("cost", formatCost(view.cost));
+  if (view.ctxPercent != null) row("ctx", `${Math.round(view.ctxPercent)}%`);
+  if (view.compactions > 0) row("compact", `${view.compactions} ↻`);
+  const ms = view.completedAt != null ? view.durationMs : now - view.startedAt;
+  row("time", elapsedLabel(ms).trim());
+  if (view.error) lines.push("", theme.style(`error: ${view.error}`, { fg: oc("red") }));
+  if (view.result) {
+    const excerpt = view.result.split("\n").slice(0, 6).join("\n");
+    lines.push("", theme.fg("muted", excerpt));
+  }
+  lines.push("", theme.fg("dim", `${G.enter || "enter"} close · esc close`));
+  return lines;
+}
+
 export default function piBoard(pi: ExtensionAPI) {
   let state = loadState();
   let lastCtx: ExtensionContext | undefined;
@@ -412,11 +792,13 @@ export default function piBoard(pi: ExtensionAPI) {
   let layoutOriginal: Component | undefined;
   let layoutSidebar: Component | undefined;
   let layoutRail: Component | undefined;
+  let layoutAgents: Component | undefined;
   let menuVisible = true;
   let sideVisible = true;
   let chatVisible = true;
   let inputUnsubscribe: (() => void) | undefined;
   let tickTimer: ReturnType<typeof setInterval> | undefined;
+  let sideTickAt = 0;
   let mcpTimer: ReturnType<typeof setInterval> | undefined;
   let runTransient: { state: RunState; until: number } | undefined;
   let agentActive = false;
@@ -430,6 +812,11 @@ export default function piBoard(pi: ExtensionAPI) {
   let sessionName = "";
   let footerHidden = false;
   let categoryCursor = 0;
+
+  /** Live subagents for the right-hand column, keyed by agent id. */
+  const agentViews = new Map<string, AgentView>();
+  let agentEnrichedAt = 0;
+  let agentUnsubscribes: Array<() => void> = [];
 
   /**
    * Single source of truth for the left rail column: never laid out unless
@@ -445,6 +832,7 @@ export default function piBoard(pi: ExtensionAPI) {
   let pillTop = "";
   let pillBottom = "";
   let pillWidth = 0;
+  let pillOffset = 0;
   let pillHandle: OverlayHandle | undefined;
   let sessionRevealUntil = 0;
   let turnStart = 0;
@@ -827,19 +1215,24 @@ export default function piBoard(pi: ExtensionAPI) {
 
   /**
    * Pin the project name above the session: a non-capturing overlay anchored
-   * top-center, so typing keeps going to the editor and the chip stays visible
-   * while the chat scrolls or the rail/sidebar hide on a narrow terminal.
+   * top-center *of the chat column* (`offsetX` cancels the rail and the right
+   * panels), so typing keeps going to the editor and the chip stays centred
+   * while the chat scrolls or the rail/sidebar/agents hide on a narrow
+   * terminal.
    */
   function syncProjectPill() {
     if (!uiTui || !lastCtx || lastCtx.mode !== "tui") return;
     // Only the three-column fullscreen layout has a stable top row to pin against.
     if (!isViewportTUI(uiTui) || uiTui.mode !== "fullscreen") return;
     const { columns, rows } = uiTui.terminal;
-    // Keep the chip inside the chat column so it never covers rail or sidebar.
-    const reserved =
-      (railFits(columns, rows) ? RAIL_WIDTH : 0) +
-      (sideVisible && columns >= SIDE_MIN_COLS ? SIDE_WIDTH : 0);
-    const room = Math.max(12, columns - reserved - 2);
+    // The chip is centred on the *chat* column, not on the terminal: the left
+    // rail and the right panels shift the chat's centre by half the difference
+    // of their widths, so `offsetX` moves the overlay by exactly that much.
+    const leftWidth = railFits(columns, rows) ? RAIL_WIDTH : 0;
+    const rightWidth =
+      (sideVisible && columns >= SIDE_MIN_COLS ? SIDE_WIDTH : 0) +
+      (agentColumnFits(columns, rows) ? AGENT_WIDTH : 0);
+    const room = Math.max(12, columns - leftWidth - rightWidth - 2);
     // Two columns of the room belong to the frame, the rest to the segments.
     const { plain, styled } = pillLine(room - 2);
     const frame = pillFrame(plain, styled, room);
@@ -847,13 +1240,16 @@ export default function piBoard(pi: ExtensionAPI) {
     pillText = frame.content;
     pillBottom = frame.bottom;
     const width = frame.width;
-    const resized = width !== pillWidth;
+    const offsetX = Math.round((leftWidth - rightWidth) / 2);
+    const resized = width !== pillWidth || offsetX !== pillOffset;
     pillWidth = width;
+    pillOffset = offsetX;
     if (!pillHandle || resized) {
       pillHandle?.hide();
       pillHandle = uiTui.showOverlay(pillComponent, {
         nonCapturing: true,
         anchor: "top-center",
+        offsetX,
         width,
         margin: { top: 0 },
         visible: (termWidth, termHeight) => termWidth >= 60 && termHeight >= 16,
@@ -1085,6 +1481,103 @@ export default function piBoard(pi: ExtensionAPI) {
 
     return lines.map((line) => `${gutter}${line}`);
   }
+
+  /** Live rows for this session, keyed by agent id (module functions above). */
+  function liveAgents(now: number = Date.now()): AgentView[] {
+    return liveAgentViews(agentViews, now);
+  }
+
+  function agentsRender(theme: Theme, width: number): string[] {
+    agentEnrichedAt = enrichAgentViews(
+      agentViews,
+      agentEnrichedAt,
+      subagentsManager(),
+      Date.now(),
+    );
+    return agentColumnLines(theme, width, uiTui?.terminal.rows ?? 32, liveAgents());
+  }
+
+  function ingestAgent(channel: string, data: unknown): void {
+    if (!ingestAgentEvent(agentViews, channel, data)) return;
+    if (!uiTui) return;
+    syncProjectPill();
+    uiTui.requestRender();
+  }
+
+  /** Column is laid out only while there are agents and the chat keeps its room. */
+  function agentColumnFits(width: number, height: number): boolean {
+    return width >= AGENT_MIN_COLS && height >= 28 && liveAgents().length > 0;
+  }
+
+  async function showAgentCard(ctx: ExtensionContext, view: AgentView): Promise<void> {
+    if (ctx.mode !== "tui") {
+      ctx.ui.notify(
+        `${view.type} · ${view.status} · ${formatTokens(view.tokens)} tokens · ${view.turns} turns${
+          view.ctxPercent == null ? "" : ` · ${Math.round(view.ctxPercent)}% ctx`
+        }${
+          view.compactions > 0 ? ` · ${view.compactions} compactions` : ""
+        }`,
+        "info",
+      );
+      return;
+    }
+    await ctx.ui.custom<void>(
+      (_tui, theme, _keybindings, done) => {
+        let cachedWidth: number | undefined;
+        let cachedLines: string[] | undefined;
+        return {
+          render(width: number) {
+            if (cachedLines && cachedWidth === width) return cachedLines;
+            cachedWidth = width;
+            cachedLines = cardLines(theme, width, agentDetailLines(theme, view));
+            return cachedLines;
+          },
+          handleInput(data: string) {
+            if (
+              matchesKey(data, Key.escape) ||
+              matchesKey(data, Key.enter) ||
+              matchesKey(data, Key.space) ||
+              matchesKey(data, "q")
+            ) {
+              done();
+            }
+          },
+          invalidate() {
+            cachedWidth = undefined;
+            cachedLines = undefined;
+          },
+        };
+      },
+      {
+        overlay: true,
+        overlayOptions: { anchor: "center", width: "64%", maxHeight: "85%" },
+        blocked: { kind: "question", message: `agent ${view.type}` },
+      },
+    );
+  }
+
+  /** `/agent` and leader `i g`: pick an agent, then read its full record. */
+  async function showAgents(ctx: ExtensionContext): Promise<void> {
+    const views = liveAgents();
+    if (views.length === 0) {
+      ctx.ui.notify("no subagents in this session", "info");
+      return;
+    }
+    if (ctx.mode !== "tui") {
+      await showAgentCard(ctx, views[0]);
+      return;
+    }
+    const options = views.map(
+      (view) => `${view.type} — ${view.status} · ${view.description || "no description"}`,
+    );
+    const picked = await selectOverlay(ctx, "agents → detail", options, {
+      width: "72%",
+      hint: `${G.up || "↑"}${G.down || "↓"} move · ${G.enter || "enter"} open · esc cancel`,
+    });
+    const index = picked ? options.indexOf(picked) : -1;
+    if (index < 0) return;
+    await showAgentCard(ctx, views[index]);
+  }
   function findOriginal(node: Component): Component {
     const tagged = node as { __piBoardNode?: string; children?: Component[] };
     if (tagged.__piBoardNode === "columns") {
@@ -1124,10 +1617,18 @@ export default function piBoard(pi: ExtensionAPI) {
         invalidate: () => {},
       };
     }
+    if (!layoutAgents) {
+      layoutAgents = {
+        render: (width: number) =>
+          lastCtx && uiTheme ? agentsRender(uiTheme, width) : [],
+        invalidate: () => {},
+      };
+    }
 
     if (!layoutColumns) {
       (layoutRail as { __piBoardBar?: boolean }).__piBoardBar = true;
       (layoutSidebar as { __piBoardBar?: boolean }).__piBoardBar = true;
+      (layoutAgents as { __piBoardBar?: boolean }).__piBoardBar = true;
       layoutColumns = new HStack(
         [
           {
@@ -1145,6 +1646,13 @@ export default function piBoard(pi: ExtensionAPI) {
             shrink: 0,
             visible: (viewport) =>
               sideVisible && viewport.width >= SIDE_MIN_COLS && viewport.height >= 28,
+          },
+          {
+            component: layoutAgents,
+            basis: AGENT_WIDTH,
+            grow: 0,
+            shrink: 0,
+            visible: (viewport) => agentColumnFits(viewport.width, viewport.height),
           },
         ],
         { align: "stretch" },
@@ -1844,6 +2352,8 @@ export default function piBoard(pi: ExtensionAPI) {
       insert("orchestrate (multi-agent)", "session", "/orchestrate "),
       insert("parallel agents", "session", "/parallel"),
       insert("workflows navigator", "session", "/workflows "),
+      insert("lazygit (floating window)", "tools", "/lazygit"),
+      insert("nvim (floating window)", "tools", "/nvim "),
     ];
   }
 
@@ -2453,6 +2963,12 @@ export default function piBoard(pi: ExtensionAPI) {
     },
   });
 
+  pi.registerCommand("agent", {
+    description:
+      "Subagents: live status, turns, tokens, ctx%, compactions — pick one for its full record",
+    handler: async (_args, ctx) => showAgents(ctx),
+  });
+
   pi.registerShortcut("alt+shift+g", {
     description: "Show the mode transition graph",
     handler: async (ctx) => {
@@ -2543,6 +3059,11 @@ export default function piBoard(pi: ExtensionAPI) {
     keys: "i p",
     label: "parallel agents composer",
     run: (ctx) => launchParallel(ctx),
+  });
+  registerLeader({
+    keys: "i g",
+    label: "subagents: status and details",
+    run: (ctx) => showAgents(ctx),
   });
   registerLeader({
     keys: "i w",
@@ -2698,6 +3219,21 @@ export default function piBoard(pi: ExtensionAPI) {
     },
   });
 
+  // `@tintinweb/pi-subagents` publishes every agent — top-level, nested and
+  // workflow children — on the in-process event bus. Uninstalled or filtered
+  // out, nothing ever arrives and the right-hand column never appears.
+  for (const channel of [
+    "subagents:created",
+    "subagents:started",
+    "subagents:steered",
+    "subagents:completed",
+    "subagents:failed",
+    "subagents:compacted",
+    "subagents:usage",
+  ]) {
+    agentUnsubscribes.push(pi.events.on(channel, (data) => ingestAgent(channel, data)));
+  }
+
   pi.on("session_start", async (_event, ctx) => {
     state = loadState();
     usageSeen = 0;
@@ -2709,6 +3245,8 @@ export default function piBoard(pi: ExtensionAPI) {
     contextProbed = false;
     sessionName = "";
     categoryCursor = 0;
+    agentViews.clear();
+    agentEnrichedAt = 0;
     turnStart = 0;
     mcpAlarms = 0;
     branchDirty = false;
@@ -2773,11 +3311,22 @@ export default function piBoard(pi: ExtensionAPI) {
         const { columns, rows } = uiTui.terminal;
         const left = railFits(columns, rows);
         const right = sideVisible && columns >= SIDE_MIN_COLS && rows >= 28;
+        const agents = agentViews.size > 0;
         syncProjectPill();
         const run = lastCtx ? runState(lastCtx) : "idle";
-        // The chip spins on its own while the agent works, even with both panels hidden.
-        if (!left && !right && run !== "thinking" && run !== "working") return;
-        uiTui.requestRender();
+        // The cat (rail), the agents column and the `⠋ working` spinner are
+        // layout components: they need a real render to advance their frames.
+        if (left || agents || run === "thinking" || run === "working") {
+          uiTui.requestRender();
+          return;
+        }
+        // Nothing is animating: the sidebar's live numbers (cpu/ram, clock) are
+        // the only moving parts, and a second of lag on them is invisible.
+        const now = Date.now();
+        if (right && now - sideTickAt >= SIDE_TICK_MS) {
+          sideTickAt = now;
+          uiTui.requestRender();
+        }
       }, SPIN_MS);
       (tickTimer as unknown as { unref?: () => void }).unref?.();
       void refreshMcp(ctx);
@@ -2990,6 +3539,11 @@ export default function piBoard(pi: ExtensionAPI) {
     layoutOriginal = undefined;
     layoutSidebar = undefined;
     layoutRail = undefined;
+    layoutAgents = undefined;
+    agentUnsubscribes.forEach((unsubscribe) => unsubscribe());
+    agentUnsubscribes = [];
+    agentViews.clear();
+    agentEnrichedAt = 0;
     footerHidden = false;
     agentActive = false;
     toolActive = 0;

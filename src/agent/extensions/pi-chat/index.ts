@@ -42,6 +42,7 @@ import type {
   ToolRendererResolver,
 } from "@earendil-works/pi-coding-agent";
 import { glyph } from "../_shared/glyphs.ts";
+import { demoteHeadings, installHairlineFences } from "../_shared/markdown.ts";
 
 /** Mirrors themes/yugen-ash.json vars, so chat glyphs and the panels agree. */
 const HUE = {
@@ -74,6 +75,8 @@ const MARK = {
   diagram: glyph("✦") || "*",
   ask: glyph("?") || "?",
   tool: glyph("◆") || "*",
+  summary: glyph("▣") || "=",
+  skill: glyph("⌁") || "@",
   ok: glyph("✓") || "v",
   fail: glyph("✕") || "x",
 } as const;
@@ -89,6 +92,8 @@ const FRAMES = [
   glyph("⠧") || "\\",
 ];
 const FRAME_MS = 160;
+/** How long a summary/skill marker may wait for the block it describes. */
+const SUMMARY_TTL_MS = 60_000;
 /** Same preview budget the host fallback uses. */
 const PREVIEW_LINES = 10;
 /** Silent-reading speed used for the "should I read this" hint. */
@@ -387,6 +392,74 @@ function summariseArgs(args: unknown): string {
   return parts.join(" · ");
 }
 
+/**
+ * The subject a built-in row should show. Built-ins carry real paths, commands
+ * and patterns, so their own argument wins over the generic `key=value` pairs;
+ * a truncated `old_string` from an edit would say nothing.
+ */
+function builtinSubject(toolName: string, args: unknown): string {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return summariseArgs(args);
+  const a = args as Record<string, unknown>;
+  const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+  const path = text(a.file_path) || text(a.path);
+  const range = (): string => {
+    const offset = typeof a.offset === "number" ? a.offset : undefined;
+    const limit = typeof a.limit === "number" ? a.limit : undefined;
+    if (offset === undefined && limit === undefined) return "";
+    const start = offset ?? 1;
+    return `:${start}${limit ? `-${start + limit - 1}` : ""}`;
+  };
+
+  switch (toolName) {
+    case "read":
+      return `${path}${range()}`;
+    case "edit":
+    case "write":
+      return path;
+    case "bash":
+    case "powershell":
+    case "shell":
+      return text(a.command);
+    case "grep":
+    case "find":
+      return [text(a.pattern), path].filter(Boolean).join(" · ");
+    case "ls":
+      return path || ".";
+    default:
+      return summariseArgs(args);
+  }
+}
+
+/** `⠋ running`, `✓ 320ms`, `✕ failed` — the state of a row that keeps its body. */
+function stateTag(theme: Theme, family: Family, context: ContextLike): string | undefined {
+  if (context.isPartial) return paint(theme, family.hue, `${frame()} running`);
+  if (context.isError) return paint(theme, "red", `${MARK.fail} failed`);
+  if (typeof context.durationMs === "number") {
+    return paint(theme, "green", `${MARK.ok} ${duration(context.durationMs)}`);
+  }
+  return undefined;
+}
+
+/**
+ * Header for a tool that keeps its own renderers. The glyph and the family say
+ * which agent acted, the tag says whether it is still running, and the subject
+ * repeats the path or command the native header showed — the body below stays
+ * native, so diffs, output previews and syntax highlighting are untouched.
+ */
+function callHeader(
+  theme: Theme,
+  family: Family,
+  toolName: string,
+  args: unknown,
+  context: ContextLike,
+): string {
+  const head = paint(theme, family.hue, `${family.glyph} ${toolName}`, true);
+  const subject = builtinSubject(toolName, args);
+  return [head, stateTag(theme, family, context), subject ? theme.fg("dim", subject) : undefined]
+    .filter((part): part is string => Boolean(part))
+    .join(theme.fg("dim", " · "));
+}
+
 interface ResultLike {
   content?: Array<{ type?: string; text?: unknown }>;
   isError?: boolean;
@@ -397,6 +470,8 @@ interface OptionsLike {
 }
 interface ContextLike {
   durationMs?: number;
+  isPartial?: boolean;
+  isError?: boolean;
   keyHint?: (keybinding: string, description: string) => string;
 }
 
@@ -462,6 +537,19 @@ function resultComponent(
 export default function piChat(pi: ExtensionAPI) {
   let tagsOn = flag("chat", true);
   let dimOn = flag("chat-dim", true);
+  let toolsOn = flag("chat-tools", true);
+  // The fence patch rewrites every rendered code block, so it has its own switch.
+  if (flag("chat-fences", true)) installHairlineFences();
+
+  // Turn clock for the answer card. `turn_start` opens it, `turn_end` freezes
+  // it; a resumed session has neither, so the card shows no duration.
+  let turnStartedAt: number | undefined;
+  let turnEndedMs: number | undefined;
+  // Which kind the next summary is, and the skill a `custom` block came from.
+  let summaryNote: { kind: "compaction" | "branch"; at: number } | undefined;
+  let skillNote: { name: string; at: number } | undefined;
+  // Wall clock of a finished answer, keyed by its text prefix.
+  const answerMs = new Map<string, number>();
 
   // Classifier state: which assistant messages were work, and the turn number
   // of every prompt. Keyed by entry id (persisted) and by text prefix (live).
@@ -504,6 +592,7 @@ export default function piChat(pi: ExtensionAPI) {
     if (id) workById.set(id, info);
   }
 
+  /** Turn of a prompt: the one it was already assigned, or the next one. */
   function turnFor(messageId: string | undefined, markdown: string): number {
     if (messageId) {
       const known = turnById.get(messageId);
@@ -516,6 +605,20 @@ export default function piChat(pi: ExtensionAPI) {
     turnByFp.set(fp, turns);
     if (messageId) turnById.set(messageId, turns);
     return turns;
+  }
+
+  /**
+   * Turn an answer belongs to. An answer is not a prompt, so it inherits the
+   * turn that is open rather than opening the next one; the first sighting is
+   * memoised, so a later re-render does not borrow a newer turn.
+   */
+  function answerTurn(markdown: string): number {
+    const fp = fingerprint(markdown);
+    const known = turnByFp.get(fp);
+    if (known !== undefined) return known;
+    const current = Math.max(turns, 1);
+    turnByFp.set(fp, current);
+    return current;
   }
 
   function workFor(messageId: string | undefined, markdown: string): WorkInfo | undefined {
@@ -535,6 +638,7 @@ export default function piChat(pi: ExtensionAPI) {
     workById.clear();
     turnByFp.clear();
     turnById.clear();
+    answerMs.clear();
     turns = 0;
 
     let branch: unknown[] = [];
@@ -559,6 +663,13 @@ export default function piChat(pi: ExtensionAPI) {
         }
       } else if (entry.message.role === "assistant") {
         rememberAll(entry.message.content, entry.id);
+        // An answer belongs to the prompt before it, so its text keeps that
+        // turn across a resume instead of falling back to the last one.
+        if (turns > 0) {
+          for (const part of textParts(entry.message.content)) {
+            turnByFp.set(fingerprint(part), turns);
+          }
+        }
       }
     }
   }
@@ -577,18 +688,56 @@ export default function piChat(pi: ExtensionAPI) {
   const label = (text: string) => `**${text}**`;
   const codeLabel = (text: string) => `\`${text}\``;
 
+  /**
+   * Time the current turn has been running. The transformer runs on the final
+   * render of the answer, before `turn_end`, so this is the turn's real cost in
+   * wall clock; the value is memoised per answer so a later resize does not
+   * borrow the clock of a newer turn. On a resumed session there is no start
+   * time and the stamp is omitted rather than invented.
+   */
+  function turnClock(markdown: string): string | undefined {
+    const fp = fingerprint(markdown);
+    const live =
+      turnEndedMs ?? (turnStartedAt === undefined ? undefined : Date.now() - turnStartedAt);
+    if (live === undefined) return answerMs.get(fp) ? duration(answerMs.get(fp) ?? 0) : undefined;
+    if (answerMs.size > 500) answerMs.clear();
+    answerMs.set(fp, live);
+    return duration(live);
+  }
+
+  /** `▣ summary · compaction · 12 lines` — compaction and branch summaries differ. */
+  function summaryKind(): string {
+    if (summaryNote === undefined) return "summary";
+    if (Date.now() - summaryNote.at > SUMMARY_TTL_MS) return "summary";
+    const kind = summaryNote.kind;
+    summaryNote = undefined;
+    return kind;
+  }
+
+  /** `⌁ skill · name` while a freshly expanded skill block is on screen. */
+  function customKind(): string {
+    if (skillNote !== undefined && Date.now() - skillNote.at < SUMMARY_TTL_MS) {
+      const name = skillNote.name;
+      skillNote = undefined;
+      return `${MARK.skill} skill${name ? ` · ${name}` : ""}`;
+    }
+    return `${MARK.tool} custom`;
+  }
+
   // 1. Role and status tags ----------------------------------------------
   pi.registerMarkdownTransformer(
     (markdown, context) => {
       if (!tagsOn || !markdown.trim()) return markdown;
       const meta = context as unknown as TransformerContext;
+      // Pi prints `### ` for h3+ and this is the only pass that sees the source.
+      const body = demoteHeadings(markdown);
 
       if (meta.messageType === "user") {
         const tag = fit(
           [`${MARK.you} you`, pad(turnFor(meta.messageId, markdown)), clock(meta.timestamp)],
           meta.availableWidth,
         );
-        return `${codeLabel(tag)}\n\n${markdown}`;
+        return `${codeLabel(tag)}\n\n${body}`;
       }
 
       if (meta.messageType === "assistant-thinking") {
@@ -596,7 +745,7 @@ export default function piChat(pi: ExtensionAPI) {
           [`${MARK.thinking} thinking`, volume(markdown), readingTime(markdown)],
           meta.availableWidth,
         );
-        return `${label(tag)}\n\n${dimOn ? dimBody(markdown) : markdown}`;
+        return `${label(tag)}\n\n${dimOn ? dimBody(body) : body}`;
       }
 
       if (meta.messageType === "assistant") {
@@ -615,37 +764,95 @@ export default function piChat(pi: ExtensionAPI) {
           );
           // Dim only once the note is finished: re-indenting a streaming block
           // on every token would make the transcript jump.
-          const body = dimOn && !meta.isStreaming ? dimBody(markdown) : markdown;
-          return `${label(tag)}\n\n${body}`;
+          const quote = dimOn && !meta.isStreaming ? dimBody(body) : body;
+          return `${label(tag)}\n\n${quote}`;
         }
 
         if (meta.isStreaming) {
           const tag = fit(
-            [`${MARK.agent} agent`, "working", readingTime(markdown)],
+            [`${MARK.agent} answer`, "working", readingTime(markdown)],
             meta.availableWidth,
           );
-          return `${label(tag)}\n\n${markdown}`;
+          return `${label(tag)}\n\n${body}`;
         }
 
+        // The answer is the one block worth reading, so it gets a card: a rule,
+        // the tag, a rule, the text, and a closing line that says the turn is
+        // over. Two rules and a stamp are the only marks a transformer can make.
         const tag = fit(
           [`${MARK.agent} answer`, "done", volume(markdown), readingTime(markdown)],
           meta.availableWidth,
         );
-        // The rule closes the answer so it never bleeds into the next tool box.
-        return `${label(tag)}\n\n${markdown}\n\n---`;
+        const closer = fit(
+          [`${MARK.ok} turn ${pad(answerTurn(markdown))}`, turnClock(markdown)],
+          meta.availableWidth,
+        );
+        return `---\n\n${label(tag)}\n\n---\n\n${body}\n\n${codeLabel(closer)}`;
       }
 
-      return markdown;
+      if (meta.messageType === "summary") {
+        const tag = fit(
+          [`${MARK.summary} ${summaryKind()}`, volume(markdown), readingTime(markdown)],
+          meta.availableWidth,
+        );
+        return `${label(tag)}\n\n${dimOn ? dimBody(body) : body}`;
+      }
+
+      if (meta.messageType === "custom") {
+        const tag = fit([customKind(), volume(markdown)], meta.availableWidth);
+        return `${label(tag)}\n\n${body}`;
+      }
+
+      if (meta.messageType === "changelog") {
+        const tag = fit([`${MARK.agent} what's new`, volume(markdown)], meta.availableWidth);
+        return `${label(tag)}\n\n${body}`;
+      }
+
+      return body;
     },
-    { messageTypes: ["user", "assistant", "assistant-thinking"] },
+    {
+      messageTypes: ["user", "assistant", "assistant-thinking", "custom", "summary", "changelog"],
+    },
   );
 
   // 2. Tool rows ---------------------------------------------------------
   const resolve: ToolRendererResolver = (toolName, next) => {
     const base = next();
-    // `$ command`, file paths, diffs and timers belong to the built-in tools.
-    if (base?.renderCall || base?.renderResult) return base;
     const family = familyOf(toolName);
+
+    // Built-in rows keep their bodies — diffs, previews, syntax highlighting and
+    // the `Took 4.2s` footer — but the header becomes ours: glyph, family and a
+    // live status. The native `renderCall` still runs because it starts the
+    // row's clock in `context.state`; only its visual is dropped.
+    if (base?.renderCall || base?.renderResult) {
+      if (!toolsOn) return base;
+      return {
+        ...(base.renderShell ? { renderShell: base.renderShell } : {}),
+        renderCall(args, theme, context) {
+          try {
+            base.renderCall?.(args, theme, context);
+          } catch {
+            // A broken native call renderer must not take the header with it.
+          }
+          return new Text(
+            callHeader(theme, family, toolName, args, context as unknown as ContextLike),
+            0,
+            0,
+          );
+        },
+        renderResult(result, options, theme, context) {
+          if (base.renderResult) return base.renderResult(result, options, theme, context);
+          return resultComponent(
+            theme,
+            family,
+            result as unknown as ResultLike,
+            options as unknown as OptionsLike,
+            context as unknown as ContextLike,
+          );
+        },
+      };
+    }
+
     const name = shortToolName(toolName, family);
     return {
       renderCall(args, theme) {
@@ -682,10 +889,39 @@ export default function piChat(pi: ExtensionAPI) {
     rememberAll(message.content);
   });
 
-  // 4. Session lifecycle -------------------------------------------------
+  // 4. Turn clock and summary/skill markers ------------------------------
+  pi.on("turn_start", () => {
+    turnStartedAt = Date.now();
+    turnEndedMs = undefined;
+  });
+
+  pi.on("turn_end", () => {
+    if (turnStartedAt !== undefined) turnEndedMs = Date.now() - turnStartedAt;
+  });
+
+  // A summary block carries no type of its own: compaction and branch summaries
+  // reach the transformer as the same surface, so the event that produced it
+  // names it. The marker expires, so a stale note cannot relabel a later one.
+  pi.on("session_compact", () => {
+    summaryNote = { kind: "compaction", at: Date.now() };
+  });
+
+  // pi-skill announces the block it is about to expand; without it an expanded
+  // skill body and an arbitrary custom message are indistinguishable.
+  pi.events.on("chat:skill", (data) => {
+    const name = (data as { name?: unknown } | undefined)?.name;
+    skillNote = { name: typeof name === "string" ? name : "", at: Date.now() };
+  });
+
+  // 5. Session lifecycle -------------------------------------------------
   pi.on("session_start", async (_event, ctx) => {
     tagsOn = flag("chat", true);
     dimOn = flag("chat-dim", true);
+    toolsOn = flag("chat-tools", true);
+    turnStartedAt = undefined;
+    turnEndedMs = undefined;
+    summaryNote = undefined;
+    skillNote = undefined;
     rebuild(ctx);
     if (!ctx.hasUI || ctx.mode !== "tui") return;
     try {
@@ -696,6 +932,7 @@ export default function piChat(pi: ExtensionAPI) {
   });
 
   pi.on("session_tree", async (_event, ctx) => {
+    summaryNote = { kind: "branch", at: Date.now() };
     rebuild(ctx);
   });
 

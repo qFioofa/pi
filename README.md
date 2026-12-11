@@ -13,7 +13,7 @@ src/
     ├── settings.json          # тема, provider/model, packages, resources
     ├── models.json            # OmniRoute (OpenAI-compatible, localhost:20128); генерируется scripts/models-sync.mjs
     ├── mcp.json               # Context7 + pg-docs (deferred) + jira/bookworm/aas
-    ├── subagents.json         # pi-subagents: свой виджет выкл, свой workflow выкл
+    ├── subagents.json         # pi-subagents: виджет/свой workflow выкл, maxTokens
     ├── pi-lsp.json            # pi-lsp: полный каталог (28 серверов) + ruby-lsp; генерируется scripts/lsp-sync.mjs
     ├── keybindings.json       # nVim-подобные бинды Pi
     ├── extensions/
@@ -26,16 +26,22 @@ src/
     │   ├── _shared/overlay.ts # crimson-рамка + центрированный select
     │   ├── _shared/leader.ts  # nVim <leader>xy: реестр действий + which-key
     │   ├── _shared/sandbox.ts # граница записи: пути + эвристики команд
+    │   ├── _shared/float.ts   # окно lazygit/nvim: бинарники, геометрия, tmux-argv
+    │   ├── _shared/keys.ts    # ctrl+k/j → стрелки (в плавающем окне выключено)
     │   ├── _shared/ctx.ts     # бюджет 300k: compactAt, ctxTone, ctxShare, ctxMeter
+    │   ├── _shared/markdown.ts # fences → hairline, h3+ → h2 (рендер чата)
     │   ├── _shared/palette.ts # сгенерирован theme-sync: OC для rail/chips/чата
     │   ├── pi-board/index.ts  # /quick, /mode, панели, plantuml
     │   ├── pi-messages/index.ts # /messages: мои промпты + финальные ответы
     │   ├── pi-model/index.ts  # запоминает выбранную модель между сессиями
     │   ├── pi-continue/index.ts # /continue, /cont без пересказа контекста
     │   ├── pi-compact/index.ts  # auto-compact на 300k (или 60% окна)
+    │   ├── pi-name/index.ts   # автоимя сессии по первому промпту (best-fast)
+    │   ├── pi-history/index.ts # /history: нативный пикер /resume
     │   ├── pi-skill/index.ts  # skill-чип над вводом вместо автоотправки
     │   ├── pi-guard/index.ts  # permission-гейт bash + потолок tool-output
     │   ├── pi-sandbox/index.ts # запись только в /tmp/pi вне build
+    │   ├── pi-float/index.ts  # lazygit и nvim в плавающем окне (tmux relay)
     │   └── pi-trim/index.ts   # /trim profiles
     ├── agents/                # pi-subagents: architect, reviewer, ui-designer, db-optimizer
     ├── prompts/               # plan, clarify, orchestrate, output, think, ui, gems, db, deploy-check
@@ -57,7 +63,10 @@ scripts/
 ├── models-sync.mjs            # opencode.jsonc + OmniRoute /v1/models → src/agent/models.json
 ├── lsp-sync.mjs               # встроенный каталог pi-lsp → src/agent/pi-lsp.json
 ├── skill-chip.mts             # инварианты skill-чипа (перехват /skill:)
+├── chat-preview.mts           # рендер сэмпл-транскрипта без TTY (fences, карточка, тулы)
+├── agents-preview.mts         # правая колонка agents: превью + инварианты (turns/ctx%/↻)
 ├── sandbox-check.mts          # инварианты границы записи (/tmp/pi)
+├── float-check.mts            # окно lazygit/nvim: бинарники, геометрия, e2e
 └── deploy.sh                  # деплой в ~/.pi/agent без Nix
 docs/
 ├── board.puml                 # mindmap решений
@@ -187,6 +196,7 @@ node scripts/sandbox-check.mts --trace  # каждый разобранный с
 | `g m` | граф переходов режимов | `/graph` |
 | `i a` | вопрос с вариантами (вставляет `/ask `) | `/ask` |
 | `i c` | продолжить без пересказа контекста | `/continue` |
+| `i g` | subagents: статусы и детали | `/agent` |
 | `i m` | история: только ответы агента | `/messages agent` |
 | `i o` | оркестрация (вставляет `/orchestrate `) | `/orchestrate` |
 | `i p` | composer параллельных агентов | `/parallel` |
@@ -200,18 +210,26 @@ node scripts/sandbox-check.mts --trace  # каждый разобранный с
 | `u c` | левая панель чата | `/chatbar` |
 | `u k` | панель KEYS | `/menu` |
 | `u l` | категории левой панели | `/categories` |
+| `w g` | lazygit в плавающем окне | `/lazygit` |
+| `w e` | nvim в плавающем окне | `/nvim` |
 
-Pi работает в `fullscreen` в три колонки. Имя проекта — в плавающем окне
+Pi работает в `fullscreen` в три колонки (rail · chat · sidebar) плюс
+появляющаяся справа колонка `agents`. Имя проекта — в плавающем окне
 поверх сессии: `⌂ <проект> · <сессия> · ◔ <токены> · ↪ <ветка>[*] · ⚙ N ·
-⠋ 2.4s · Σ 12m30s <glyph>` по центру верха (non-capturing overlay, ширина по
-контенту, на surface-фоне, в рамке `╭─╮ │ ╰─╯` цветом режима — три строки,
-верхние строки header-карточки он накрывает). Контекст показан токенами с
+⠋ 2.4s · Σ 12m30s <glyph>` ровно по центру chat-колонки, а не терминала
+(non-capturing overlay `top-center` + `offsetX = (rail − sidebar − agents)/2`,
+поэтому при раскрытии правой колонки agents чип сдвигается вместе с чатом;
+ширина по контенту, на surface-фоне, в рамке `╭─╮ │ ╰─╯` цветом режима — три
+строки, верхние строки header-карточки он накрывает). Контекст показан токенами с
 градиентом green → yellow → red: цвет меряет долю бюджета compact
 (`_shared/ctx.ts`), поэтому на окне 1M ступеньки — ≤50k green, 100k,
 150k yellow, 200k, ≥250k red, а на маленьком окне сжимаются вместе с ним.
 Бюджет — `compactAt(window)` = `min(300k, 60% окна)`, на нём же срабатывает
 `pi-compact`, поэтому раскрытые детали читаются как `92k/300k 31%`:
-100% = сработал compact.
+100% = сработал compact. Тот же `pi-compact` грузится и в дочерних сессиях
+субагентов: компакция там на том же бюджете, а жёсткий потолок
+`maxTokens` из `subagents.json` (400k по умолчанию, не выше 90% окна)
+обрывает агента, если бюджет не удержал.
 Ветка получает `*` при незакоммиченных изменениях, рядом — счётчик активных
 инструментов, таймер хода (`⠋ 2.4s`, сброс на каждом `turn_start`) и часы
 всей задачи `Σ 12m30s`: стартуют по промпту, живут сквозь внутренние ходы
@@ -222,7 +240,9 @@ Pi работает в `fullscreen` в три колонки. Имя проек�
 MCP-аларм `↪ N!` остаются. Окно не
 скроллится с чатом, не перекрывает rail/sidebar, ввод остаётся в редакторе
 и скрывается на время диалогов. Сессии — нативный `/resume`
-(палитра → `resume session`). Слева rail 24 колонки —
+(палитра → `resume session`) и его алиас `/history` — тот же
+`SessionSelectorComponent` (Tab — другие каталоги, Ctrl+D — удаление,
+переименование), после выбора `ctx.switchSession`. Слева rail 24 колонки —
 activity, `1 session` и категории which-key с `вкл/всего`,
 внизу mode-pill и tamagotchi-кот. Кот (11×8 клеток) — braille-арт на
 22×32 точках и живёт кошачьими делами: в `idle` спит калачиком с Zzz и
@@ -240,13 +260,21 @@ activity, `1 session` и категории which-key с `вкл/всего`,
 цвета, что шерсть, и читалась бы дыркой. Арт остаётся без ANSI
 (`cat-art.ts` возвращает имена слоёв), цвета ставит rail.
 Центр — нативный чат, размеченный по ролям (`extensions/pi-chat`): промпт
-открывается `` `▌ you` `` инлайн-кодом, каждый ответ агента — `✦ agent` болдом и
-hairline `────` после завершения стрима, think-блок — `◌ thinking`.
+открывается `` `▌ you` `` инлайн-кодом, работа агента — `⋮ work · N tools`
+цитатой со спиной `│`, финальный ответ — карточка `--- / ✦ answer · done /
+---`, закрытая строкой `` `✓ turn 03 · 41s` ``; think-блок — `◌ thinking`,
+summary — `▣ compaction|branch`, custom-блок — `◆ custom` (`⌁ skill · name`,
+если блок раскрыл `pi-skill`). Code block рисуется hairline-рамкой
+`── ts ────` вместо литеральных ```` ``` ````, а заголовки h3+ демоутятся в
+h2 (`_shared/markdown.ts`, патч `Markdown.prototype.render`).
 Tool-строки без своего рендерера (MCP, web, agents, plantuml, board_ask)
 получают глиф семейства (`⇄` `↪` `☰` `?` `◈`) + аргументы + футер
 `✓ 0.3s · 3 lines` / `✕ failed` / `⠹ running`; встроенные bash/read/edit/grep
-рисуют себя сами (`$ cmd`, пути, диффы, таймеры), а у правок в футере
-появляется `+N/-M`. Справа sidebar 32 колонки с левой линией `│`:
+сохраняют своё тело (`$ cmd`, пути, диффы, подсветка, таймеры), но шапку
+получают от `pi-chat`: `❯ bash · ✓ 320ms · bun test`, `◈ read · ✓ 40ms ·
+path:540-559`, `✎ edit · ⠋ running · path`. Имя сессии ставит `pi-name`:
+`omniroute/auto/best-fast` отвечает 2–5 словами на первый промпт;
+`/name` всегда перебивает и выключает автонейминг. Справа sidebar 32 колонки с левой линией `│`:
 activity (с `▸ queued`, когда сообщения ждут доставки), `session`
 (mode/model/branch/scope/msgs), `usage`
 (ctx/cost/turn/task/cpu/ram/tools/think), `mcp · N` с живыми статус-точками, `last`
@@ -318,7 +346,97 @@ rail совпадает с номером категории. Branch/scope бо�
 панель скрывается меньше 120 колонок, правая —
 меньше 100; чат занимает освободившееся место.
 
+Справа от sidebar — живая колонка `agents` (`@tintinweb/pi-subagents` через
+`pi.events`): она появляется только когда в сессии есть агенты (running /
+queued или завершённые не более 5 минут назад) и терминал ≥ 128 колонок,
+поэтому ширина чата не тратится впустую. На агента — `3–4` строки:
+тип и статус со спиннером, `N turns`, токены, `ctx%` (цвет: ≥70% yellow,
+≥85% red), `↻N` компакций и описание; `ctx%`/turns/стоимость
+подтягиваются из живого record (`Symbol.for("pi-subagents:manager")`),
+лоскут рабочих events — из `subagents:*`. Вложенные агенты идут с отступом
+и `parentAgentId`. `/agent` или leader `i g` открывают список и полную
+карточку выбранного (`/agent` не спорит с `/agents` самого пакета).
+
 Состояние панели хранится в `~/.pi/agent/pi-board.json` (writable, не в git).
+
+### Плавающее окно: lazygit и nvim
+
+`/lazygit` (или `/lg`, leader `w g`) и `/nvim [путь]` (или `/vim`,
+leader `w e`) открывают настоящий lazygit / nvim почти на весь экран поверх
+чата — рамка `╭─ lazygit ─…─╮`, приложение остаётся интерактивным.
+
+Прямо в Pi pty нет (`node-pty` не поставляется, нативный модуль расширению
+не подлинковать), поэтому окно — relay: приложение живёт в отдельной
+tmux-сессии на приватном сокете (`tmux -L pi-float -f /dev/null`, без
+пользовательского конфига), размер панели равен размеру окна;
+`capture-pane -p -e` раз в `PI_FLOAT_POLL_MS` (120 мс) отдаёт кадр со
+SGR-цветами, `send-keys -H` отправляет нажатия сырыми байтами. Кадр
+разбирается **один раз на capture**, а не на каждый `render()` (pi зовёт
+`render()` на каждом своём фрейме, и построчный `sanitizeLine`/`fit` там
+стоил ~3.5 мс синхронного JS — теперь рендер из кеша ~0.02 мс), и
+перерисовка запрашивается только когда текст панели, курсор или статус
+правда изменились: в простое окно не рисуется вовсе, кадры идут только от
+анимации самого приложения. Нажатия копятся 6 мс и уходят одним вызовом
+вместе с захватом кадра (`send-keys -H … ; capture-pane …`), эхо клавиши
+читается через 10 мс — от нажатия до нового кадра ~30 мс, а не полный
+период опроса. В окно
+уходят все клавиши, поэтому `ctrl+k`/`ctrl+j` там — не стрелки, а
+привычные `ctrl+k`/`ctrl+j` (`rawKeys` в `_shared/keys.ts` на время окна
+выключает глобальный alias); закрывает окно только `ctrl+q`. Ресайз
+терминала пересчитывает геометрию и делает `resize-window`.
+
+Fallback'и, чтобы отсутствие инструмента не оставляло чёрное окно:
+
+- `nvim` → `$VISUAL` → `$EDITOR` → `vim` → `vi`: окно работает с любым,
+  в заголовке видно, что именно запущено (`nvim · vim`); если не нашлось
+  ничего — `notify` с пакетом (`pkgs.neovim`).
+- `lazygit` без fallback'ов (единственный git-TUI) — при отсутствии
+  `notify` с `pkgs.lazygit` и подсказкой про `PI_LAZYGIT`.
+- нет `tmux` или терминал слишком мал — приложение забирает терминал
+  целиком (`tui.stop()`/`tui.start()`, тот же путь, что у `ctrl+g` в core),
+  Pi возвращается на экран после выхода из приложения.
+- приложение вышло — остаётся последний кадр и подсказка
+  `lazygit exited · ctrl+q closes`; осиротевшие сессии от упавшего Pi
+  подчищаются на старте (по pid в имени сессии).
+
+Окно — только для человека: инструмента нет, поэтому модель не может
+править файлы через nvim в обход песочницы. Выключатель — `PI_FLOAT=0`,
+backend — `PI_FLOAT_SOCKET` / `PI_FLOAT_TMUX`, бинарники — `PI_LAZYGIT` /
+`PI_NVIM`; `/float` показывает, что найдено.
+
+### Почему окно не тормозит
+
+Задержка в плавающем окне складывается из трёх вещей, и каждая закрыта
+отдельным механизмом:
+
+- **Рендер.** `tui.requestRender()` поднимает `contentChanged`, и Pi
+  перерисовывает всё дерево компоновки — чат, панели, редактор. Окно же
+  меняется только внутри себя, а оверлеи композитятся на каждом кадре и
+  без `contentChanged` (`compositeOverlays` зовёт `render()` сам), поэтому
+  окно просит `requestViewRender()`: чат остаётся на кеше, а каждая 40-я
+  перерисовка — принудительный полный кадр на случай, если будущая версия
+  начнёт кешировать и оверлеи (`PI_FLOAT_FULL_RENDER=1` возвращает старый
+  путь). Кадр панели при этом разбирается **один раз на capture**, а не на
+  каждый `render()`, — иначе построчный `sanitizeLine`/`fit` стоил ~3.5 мс
+  синхронного JS на кадр (теперь рендер из кеша ~0.02 мс).
+- **Ввод.** Нажатия копятся 6 мс и уходят одним tmux-вызовом вместе с
+  захватом кадра (`send-keys -H … ; capture-pane …`), эхо читается через
+  10 мс. Замер: `j` в lazygit → первый байт в терминале через **17 мс**
+  (до этого — ~44 мс).
+- **Трафик.** Удержание клавиши в lazygit меняет всю панель диффа —
+  ~19 КБ на нажатие. Поэтому окно рисует не чаще, чем раз в 55 мс
+  (`MIN_PAINT_MS`), а последний захват переиспользуется: 12 быстрых
+  нажатий дают 37 КБ вместо 228 КБ, при этом одиночное нажатие рисуется
+  сразу.
+
+Отдельно нашлась общая причина «тяжести» — не в окне: тикер `pi-board`
+каждые 160 мс звал `requestRender()`, если виден sidebar, то есть
+перерисовывал **всё дерево** 6 раз в секунду ради cpu/ram в углу. Теперь
+полный кадр при простое — раз в секунду (`SIDE_TICK_MS`), а 160 мс
+остались только там, где в компоновке действительно есть анимация: кот в
+rail, колонка agents, спиннер `⠋ working` во время хода. Замер на живой
+сессии с большим транскриптом: простой **11.5% → 1.5%** CPU, с открытым
+окном **17.2% → 5.8%**, при наборе **22.5% → 6.5%**.
 
 ### Скиллы: чип вместо автоотправки
 
@@ -361,7 +479,13 @@ Manager.
 - `@juicesharp/rpiv-ask-user-question` — typed-вопросы;
 - `pi-web-access` — поиск и fetch;
 - `@quintinshaw/pi-dynamic-workflows` — оркестратор: DAG, subagents,
-  чекпоинты, бюджеты, resume (см. «Мультиагентство»).
+  чекпоинты, бюджеты, resume (см. «Мультиагентство»);
+- `@tintinweb/pi-subagents` — `Agent`-тул, fleet view, steering. Он везёт
+  свой скилл `workflow-authoring`, который уже даёт `pi-dynamic-workflows`,
+  поэтому в `settings.json` пакет записан объектом с
+  `skills: ["!skills/workflow-authoring"]`. Без фильтра Pi печатает на старте
+  `[Skill warnings] "workflow-authoring" collision` (побеждает workflows,
+  tintinweb пропускается); остальные ресурсы пакета грузятся как раньше.
 
 `mcp.json` подключает Context7 с `exposure: deferred`, чтобы tools не
 раздували контекст, плюс `jira` и `bookworm` (streamable HTTP на
@@ -490,6 +614,12 @@ Pi отдельно:
 nix run github:earendil-works/pi/stable
 ```
 
+Модуль также выставляет `home.sessionVariables.PI_SKIP_VERSION_CHECK = "1"`:
+версия Pi пинится профилем/flake, поэтому карточка «Update Available» в чате —
+шум, а ключа для неё в `settings.json` нет. `PI_OFFLINE=1` не подходит: он же
+отключает обновление каталога моделей. Уведомления об обновлениях пакетов не
+появляются сами — в `packages` точные версии, а такие Pi не проверяет.
+
 ## Деплой без Nix
 
 Если Home Manager не используется, конфиг можно разложить скриптом:
@@ -511,6 +641,10 @@ runtime-состояние (`sessions/`, `auth.json`, `pi-board.json`, паке�
 
 Существующие файлы уходят в `<target>/.deploy-backup/<timestamp>/`.
 HM-ссылки в `/nix/store` по умолчанию пропускаются с предупреждением.
+
+Скрипт только раскладывает файлы; переменные окружения он не ставит. Без
+Home Manager добавьте в профиль `export PI_SKIP_VERSION_CHECK=1`, иначе Pi
+снова нарисует в чате карточку «Update Available».
 
 ## Проверки
 
@@ -536,6 +670,8 @@ Pi, который запущен в системе:
 ```bash
 node scripts/skill-chip.mts --rows   # чип: перехват /skill:, transform, ширина
 node scripts/sandbox-check.mts       # запись: 89 случаев «пройдёт / упрётся в /tmp/pi»
+node scripts/float-check.mts         # окно: бинарники, геометрия, argv, кадр, контракт
+node scripts/float-check.mts --live --e2e  # + реальный tmux и реальный lazygit в окне
 node scripts/cat-preview.mts idle    # кот: кадры, бюджет чернил, --tones = сетка слоёв
 node scripts/models-sync.mjs --check # каталог моделей не разъехался с opencode
 node scripts/lsp-sync.mjs --check    # каталог LSP-серверов не разъехался с pi-lsp
@@ -565,9 +701,16 @@ node scripts/theme-sync.mjs --check  # темы не разъехались с o
 | `provider.omniroute.models` (~62) | `models.json` — 55 id, генерируется `scripts/models-sync.mjs` из `opencode.jsonc` + живого `/v1/models` (`context_length`, `max_output_tokens`, `capabilities.reasoning`). 8 `auto/*` сохраняются руками; id, которого шлюз не знает, в файл не попадает |
 | `lsp: true` | `@narumitw/pi-lsp` + `pi-lsp.json` — весь встроенный каталог (28 серверов) плюс `ruby-lsp`; `rubocop` исключён (его бинаря нет в PATH, а пользовательский конфиг делает такой промах ошибкой на каждом вызове; ruby-lsp сам берёт RuboCop из бандла проекта) |
 
-`subagents.json` держит два выключателя: `widget: "off"` (виджет пакета
-спорил бы со строкой хинтов и rail) и `workflowsEnabled: false` — оркестратор
-остаётся один, `pi-dynamic-workflows`.
+`subagents.json` держит три выключателя: `widget: "off"` (виджет пакета
+спорил бы со строкой хинтов и rail), `workflowsEnabled: false` — оркестратор
+остаётся один, `pi-dynamic-workflows`, и `agentMentions: "direct"`: `@reviewer
+…` стартует агента прямо из хука ввода, без офскрин-клона разговора и без
+лишнего хода модели (в режиме `"model"`, дефолтном, между `@` и стартом
+успевает пройти полный ход, который пишет промпт агента — и любая
+неопределённость в этом ходе читается как «подтвердите запуск»). Четвёртый
+ключ — `maxTokens: 400000`: потолок контекста субагента для `pi-compact`;
+выше него агент останавливается (`ctx.abort`), а не растёт до переполнения
+окна.
 
 Нет прямого эквивалента и перенесено решениями: `subagent_depth: 1`
 (workflows не вкладываются), `compaction.reserved: 10000` (заменено бюджетом

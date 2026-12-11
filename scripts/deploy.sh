@@ -32,9 +32,12 @@ ITEMS=(
   extensions/pi-model
   extensions/pi-continue
   extensions/pi-compact
+  extensions/pi-name
+  extensions/pi-history
   extensions/pi-skill
   extensions/pi-guard
   extensions/pi-sandbox
+  extensions/pi-float
   agents
   subagents.json
   pi-lsp.json

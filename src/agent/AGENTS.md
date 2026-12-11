@@ -70,15 +70,18 @@
   заметку к выбранному варианту (ответ = `вариант` + `user notes: …`),
   пустой ввод просто возвращает к списку, `w`/`s`/`c` — те же действия.
 - Прямые бинды: `alt+shift+f/u/w/a/q/l/m/p/t/s/g`, `alt+shift+c` (rail).
-- Pi запускается в `fullscreen` в три колонки (флейвор opencode dev):
+- Pi запускается в `fullscreen` в три колонки (rail · chat · sidebar) плюс
+  появляющаяся справа колонка `agents` (флейвор opencode dev):
   имя проекта живёт в плавающем окне — non-capturing overlay
-  (`showOverlay`, anchor `top-center`, ширина по контенту, clamp по
-  центральной колонке), `⌂ <проект> · <сессия> · ◔ <токены> · ↪ <ветка>[*]
+  (`showOverlay`, anchor `top-center`, `offsetX = (rail − sidebar − agents)/2`,
+  ширина по контенту), т.е. ровно по центру chat-колонки, а не терминала:
+  когда справа раскрывается колонка agents или скрывается sidebar, чип
+  сдвигается вместе с чатом и не съезжает на панель. `⌂ <проект> · <сессия> · ◔ <токены> · ↪ <ветка>[*]
   · ⚙ N · ⠋ 2.4s · Σ 12m30s <glyph>` на surface-фоне, в рамке `╭─╮ │ ╰─╯` цветом
   режима (build green / plan cyan / read yellow / strict red): три строки,
   поэтому первые две строки header-карточки он перекрывает — это плата за
   единственное окно с рамкой;
-  виден всегда, не скроллится с чатом, не перекрывает rail/sidebar, ввод
+  виден всегда, не скроллится с чатом, не перекрывает rail/sidebar/agents, ввод
   остаётся в редакторе; скрывается на время диалогов (`/mode`, `/quick`,
   `/ask`) и тоньше 60 колонок. Сегменты: контекст только токенами
   (`◔ 92k`, цвет — рампа green → yellow → red из `_shared/ctx.ts`:
@@ -138,7 +141,12 @@
   (you/ai). `turn` — токены/стоимость/время текущего хода (input+output из
   usage-записей, сброс на `agent_start`, после `agent_end` остаются от
   последнего хода), поэтому `cost` — сессия, `turn` — один запрос, а `task` —
-  вся задача от промпта до `agent_end` (акцентом во время работы). Статус MCP живой: `●` зелёный — есть не-hidden
+  вся задача от промпта до `agent_end` (акцентом во время работы).
+  Тикер панелей (`SPIN_MS` 160 мс) делает полный `requestRender()` только
+  когда в компоновке есть анимация (кот в rail, колонка agents, спиннер
+  во время хода); при простое sidebar обновляется раз в секунду
+  (`SIDE_TICK_MS`) — иначе Pi перерисовывал всё дерево 6 раз в секунду
+  ради cpu/ram (11.5% CPU на простое). Статус MCP живой: `●` зелёный — есть не-hidden
   `mcp__<server>__*` tools, красный — проба упала (`econnrefused`,
   `timeout`, `http 5xx`), жёлтый — `needs-auth` (401/403), приглушённый —
   неизвестно (stdio без подключения). Пробу шлёт `probeMcpServers`
@@ -160,6 +168,18 @@
 - Ввод — как в opencode: `CustomEditor` с рамкой `╭─ <mode> ─…─╮`,
   `│ ❯ текст` и `╰─…─╯`; цвет рамки и background меняются вместе с MODE;
   история, autocomplete, submit и мышь работают.
+- Справа от sidebar — колонка `agents` (30 колонок, `@tintinweb/pi-subagents`
+  через `pi.events`): живёт только пока в сессии есть агенты — running /
+  queued или завершённые не дольше `AGENT_KEEP_MS` (5 мин), и только на
+  ширине ≥ `AGENT_MIN_COLS` (128), поэтому чат не сужается впустую. Строки —
+  тип со спиннером, `status · N turns`, `tokens · ctx% ↻compactions`,
+  описание; активные сверху, завершённые по свежести, вложенные с отступом.
+  События дают статус/turns/токены/↻, а ctx% и точные turns берутся из
+  живого record (`globalThis[Symbol.for("pi-subagents:manager")]`,
+  `getSessionStats`, обновление раз в `AGENT_DETAIL_MS`); без пакета
+  регистр/события отсутствуют — колонка просто не появляется. `↻N` —
+  компакции, `ctx%` красится как в sidebar (≥70% yellow, ≥85% red).
+  Детали — `/agent` / leader `i g`.
 - Под редактором — строка хинтов (`space leader · [ ] category ·
   ⏎ send · ⇥ mode · ctrl+space cmds`, в работе `esc stop · ctrl+o
   expand · ctrl+space cmds`). Футер убран.
@@ -178,9 +198,44 @@
 - `/parallel` (leader `i p`) — composer параллельных агентов: `a`/`e`/`d`
   задачи, `t` tier, `r` запуск фан-аута через `/workflows`; прогресс —
   `/workflows`.
+- `/agent` (leader `i g`) — subagents: список живых/недавних агентов
+  (`selectOverlay`) и полная карточка выбранного: статус, id, depth,
+  parent/workflow, model+thinking, turns, tools, tokens, cost, ctx%,
+  `↻N` компакций, время, хвост `result`/`error`. Только чтение; запуск
+  и остановка остаются у `Agent`/`/agents` самого пакета.
+- `/history` (`extensions/pi-history`) — алиас `/resume`: тот же нативный
+  `SessionSelectorComponent` (Tab — другие каталоги, Ctrl+D — удаление,
+  rename), после выбора `ctx.switchSession(path)`. Команда, а не
+  `input`-трансформ: core-команды (`/resume`) матчатся в submit-хендлере
+  редактора раньше `input`-события, поэтому `/history` → `/resume`
+  переписыванием до них не доходит.
 - `/continue` (алиас `/cont`, leader `i c`) — продолжить с места без
   пересказа контекста («continue from where you left off», не повторять
   план); если агент стримит, сообщение уходит `followUp`.
+- `/lazygit` (`/lg`, leader `w g`) и `/nvim [путь]` (`/vim`, leader `w e`) —
+  `pi-float`: настоящий lazygit/nvim почти на весь экран поверх чата.
+  pty в Pi нет, поэтому окно — tmux relay: сессия на приватном сокете
+  (`tmux -L pi-float -f /dev/null`), панель по размеру окна, раз в 120 мс
+  `capture-pane -p -e` → кадр со SGR, `send-keys -H` → байты нажатий;
+  кадр парсится один раз на capture, перерисовка только при изменении
+  (в простое — ни одного кадра), нажатия копятся 6 мс и уходят вместе с
+  capture, эхо через 10 мс — чтобы ввод не ждал периода опроса;
+  `ctrl+k`/`ctrl+j` внутри окна не стрелки (`rawKeys` гасит глобальный
+  alias в `_shared/keys.ts`), закрывает `ctrl+q`, ресайз делает
+  `resize-window`. Fallback'и: `nvim` → `$VISUAL` → `$EDITOR` → `vim` →
+  `vi` (в заголовке видно, что запущено), пусто → `notify` с `pkgs.neovim`;
+  `lazygit` → `pkgs.lazygit`; нет `tmux` или терминал мал → handoff
+  (`tui.stop()`/`tui.start()`, как `ctrl+g` в core); приложение вышло →
+  кадр `exited · ctrl+q closes`; сессии от упавшего Pi подчищаются по pid.
+  Инструмента нет — окно только для человека, в обход песочницы модели
+  недоступно. `PI_FLOAT=0` выключает, `/float` — статус; инварианты —
+  `node scripts/float-check.mts --live --e2e`. Кадр панели разбирается один
+  раз на capture, перерисовка — только при изменении и через
+  `requestViewRender()` (оверлеи Pi композитятся и без `contentChanged`,
+  поэтому чат остаётся на кеше; каждая 40-я — полный кадр,
+  `PI_FLOAT_FULL_RENDER=1` возвращает старый путь), а не чаще 55 мс
+  (`MIN_PAINT_MS`), иначе удержание клавиши в lazygit льёт ~19 КБ на
+  нажатие.
 - Скиллы не отправляются сами: `pi-skill` перехватывает голый
   `/skill:name` на `input` и держит его чипом `⌁ skill:name × alt+x` над
   редактором (`/skill` — пикер, `/skill off`/`alt+x` — снять, leader
@@ -188,6 +243,12 @@
   уже core.
 - `PI_BOARD_STATE=idle|thinking|working|done|error` фиксирует activity,
   `PI_GLYPHS=0` отключает глифы (fallback `*`, `|`).
+  `PI_SKIP_VERSION_CHECK=1` (его ставит `home.sessionVariables` в
+  `nix/hm-module.nix`) убирает карточку «Update Available» из чата: версия
+  пинится профилем/flake, а ключа в `settings.json` для этого нет;
+  `PI_OFFLINE=1` не годится — он же глушит refresh каталога моделей.
+  Уведомления о пакетах молчат сами: в `packages` точные версии, а pi
+  пропускает pinned при проверке обновлений.
   `alt+shift+c` или `/chatbar` — rail, `alt+shift+s` или `/sidebar` —
   sidebar, `/menu` или `ctrl+alt+m` — строка хинтов.
 - MCP-блок показывает серверы с exposure, статус-точками и `/mcp manage`;
@@ -223,7 +284,10 @@
   devops-runbook}`.
 - Реестр субагентов (`~/.pi/agent/agents/*.md`, `@tintinweb/pi-subagents`):
   `architect`, `reviewer`, `ui-designer`, `db-optimizer`; вызов — `Agent`-тул
-  или `@reviewer ...`, в workflows — `agentType`. Только чтение
+  или `@reviewer ...`, в workflows — `agentType`. `agentMentions: "direct"`:
+  mention стартует агента прямо из хука ввода, без офскрин-клона и без
+  полного хода модели на написание промпта; запуск субагента — действие, а не
+  вопрос, спрашивать разрешение перед фан-аутом или по `@handle` нельзя. Только чтение
   (`tools:` без edit/write), кроме reviewer/db-optimizer (bash нужен для
   `git diff`/`psql`).
 - Контекст и стоимость: `/context`, `/usage`; статус — в `usage`-секции
@@ -238,28 +302,63 @@
   на каждый `omniroute/auto/*` как статичный backstop (`reserveTokens` =
   `contextWindow - 300000`), а обычный `reserveTokens` не задан —
   незнакомая модель с маленьким окном не будет сжиматься каждый ход.
-  `keepRecentTokens: 20000`.
+  `keepRecentTokens: 20000`. В дочерних сессиях (`@tintinweb/pi-subagents`
+  наследует extensions) тот же `pi-compact` компактит на том же бюджете и,
+  кроме того, обрывает агента, когда контекст выше `maxTokens` из
+  `subagents.json` (по умолчанию 400k, не больше 90% окна модели): у main
+  есть человек, у сабагента — потолок. Порог читается на каждом `turn_end`
+  из того же файла, что пишет `/agents → Settings` (незнакомый ключ он
+  сохраняет), поэтому `maxTokens` живёт рядом с `widget`/`agentMentions`.
 - Чат размечен по ролям и статусу (`extensions/pi-chat`): у каждого блока
   одна строка-тег, а всё, что не ответ, уезжает в приглушённую полосу
   (`mdQuote` + спина `│`). `▌ you · 03 · 14:22` инлайн-кодом (sage) в панели
   промпта — номер турна и время; `⋮ work · 12 lines · 3 tools · read, bash` —
   сообщение, которое вызвало тулы (прогресс-бормотание), тело цитатой;
-  `✦ answer · done · 12 lines · ≈40s` — финальный ответ, полный контраст и
-  hairline `────`; `◌ thinking · 24 lines` — раскрытый think-блок, тело
+  `✦ answer · done · 12 lines · ≈40s` — финальный ответ карточкой:
+hairline, тег, hairline, тело полным контрастом и закрывающая строка
+`` `✓ turn 03 · 41s` `` (турн + время хода из `turn_start`/`turn_end`), чтобы
+конец ответа не путался со следующим tool-рядом; пока стрим — без рамки
+(`**✦ answer · working**`), иначе карточка прыгает, когда стрим доносит
+tool-calls и блок становится работой; `◌ thinking · 24 lines` — раскрытый think-блок, тело
   цитатой, у скрытого `◌ thinking…` (`setHiddenThinkingLabel`).
   `work`/`answer` решает классификатор: ассистентское сообщение с tool-call
   частями — работа, без них — ответ; ключ — первые 64 символа текста
   (`message_update`/`message_end`) плюс id записи на resume через `getBranch()`.
+  Турн считают только промпты (`turnFor`), ответ его наследует (`answerTurn`),
+  поэтому карточка первого ответа говорит `turn 01`, а не `02`.
   Код-фенсы из цитаты выносятся (`dimBody`), чтобы курсив темы не попадал на
-  код. Tool-строки без своего рендерера (MCP, web, agents, plantuml,
+  код. Code block рисуется hairline-рамкой вместо литеральных
+  ```` ``` ````: `_shared/markdown.ts` патчит `Markdown.prototype.render`
+  (`── ts ─────`, ширина = width − 2·paddingX, цвет `mdCodeBlockBorder`,
+  экранирование и фон панели сохраняются), а `demoteHeadings` превращает h3–h6
+  в h2, потому что Pi печатает `### ` только для них; вызывается из
+  трансформера, фенсы и `> ` не трогает. Tool-строки без своего рендерера (MCP, web, agents, plantuml,
   board_ask) получают глиф семейства (`⇄` mcp, `↪` web, `☰` agents,
   `✦` plantuml, `?` ask, `◈` inspect, `✎` edit, `❯` shell) + короткое имя
   (`mcp · jira/search`) + аргументы + футер `✓ 320ms · 3 lines` /
   `✕ failed · 90ms` / `⠹ running`; у ошибки первая строка причины красным
   вместо превью. Выключатели: `PI_CHAT=0`, `PI_CHAT_CHAT_DIM=0`,
-  `enabled.chat` / `enabled["chat-dim"]` в `pi-board.json`.
-  Встроенные bash/read/edit/grep сохраняют свои рендереры (`$ cmd`, пути,
-  диффы, таймеры) — резолвер их не трогает. Активная тема — `yugen-ash-paper`:
+  `PI_CHAT_CHAT_TOOLS=0`, `PI_CHAT_CHAT_FENCES=0` и `enabled.chat` /
+  `enabled["chat-dim"]` / `enabled["chat-tools"]` / `enabled["chat-fences"]`
+  в `pi-board.json`.
+  Встроенные bash/read/edit/grep сохраняют своё тело (`$ cmd`, пути, диффы,
+  подсветка, `Took 4.2s`), но шапку получает `pi-chat`:
+  `❯ bash · ✓ 320ms · bun test`, `◈ read · ✓ 40ms · path:540-559`,
+  `✎ edit · ⠋ running · path` — глиф семейства, состояние, аргумент;
+  нативный `renderCall` всё равно вызывается, потому что он заводит
+  `context.state.startedAt` для таймера в нативном `renderResult`.
+  Summary-блоки получают `▣ compaction` / `▣ branch` по событиям
+  `session_compact` / `session_tree`, custom-блок `◆ custom`, а раскрытый
+  скилл — `⌁ skill · name`, если `pi-skill` прислал `pi.events.emit("chat:skill")`
+  (иначе тело скилла и произвольный custom-блок неразличимы).
+  Имя сессии ставит `pi-name`: на `input` первого промпта зовёт
+  `modelRegistry.complete(omniroute/auto/best-fast)` («2–5 слов, без кавычек»),
+  таймаут 8s, fallback — эвристика из первой строки; уже названную сессию,
+  сессию с историей, `/name`, RPC и команды не трогает. Выключатели:
+  `PI_NAME=0`, `enabled.name`, модель — `PI_NAME_MODEL`.
+  Проверка рендера без TTY — `node scripts/chat-preview.mts [--ansi] [--width N]`:
+  гоняет настоящий трансформер и настоящий `Markdown` из pi-tui и падает,
+  если патч фенсов перестал совпадать. Активная тема — `yugen-ash-paper`:
   та же палитра, но `userMessageBg` = `paper` (#2C221F), т.е. панель промпта
   больше не совпадает с `toolPendingBg` (`surface`, #1E1E1E). Вариант
   объявлен в `VARIANTS` внутри `scripts/theme-sync.mjs`, генерируется вместе

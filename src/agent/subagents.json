@@ -1,4 +1,6 @@
 {
   "widget": "off",
-  "workflowsEnabled": false
+  "workflowsEnabled": false,
+  "agentMentions": "direct",
+  "maxTokens": 400000
 }

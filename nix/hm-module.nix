@@ -36,6 +36,15 @@ in
   config = lib.mkIf cfg.enable {
     home.packages = lib.optional (cfg.package != null) cfg.package ++ [ pkgs.plantuml ];
 
+    # Pi core draws an "Update Available" card into the chat when pi.dev
+    # reports a newer release than the running binary. The version here is
+    # pinned by the flake/profile, so that card is only noise; settings.json
+    # has no key for it and the supported switch is the env var (the other
+    # one, PI_OFFLINE=1, would also stop model catalog refreshes). Extension
+    # package notices stay quiet by construction: every entry in
+    # settings.json pins an exact npm version, and Pi skips pinned packages.
+    home.sessionVariables.PI_SKIP_VERSION_CHECK = "1";
+
     # force = true so activation replaces symlinks left by scripts/deploy.sh;
     # otherwise Home Manager refuses to clobber them and the switch fails.
     home.file.".pi/agent/AGENTS.md" = { source = self + "/src/agent/AGENTS.md"; force = true; };
@@ -53,9 +62,12 @@ in
     home.file.".pi/agent/extensions/pi-model" = { source = self + "/src/agent/extensions/pi-model"; force = true; };
     home.file.".pi/agent/extensions/pi-continue" = { source = self + "/src/agent/extensions/pi-continue"; force = true; };
     home.file.".pi/agent/extensions/pi-compact" = { source = self + "/src/agent/extensions/pi-compact"; force = true; };
+    home.file.".pi/agent/extensions/pi-name" = { source = self + "/src/agent/extensions/pi-name"; force = true; };
+    home.file.".pi/agent/extensions/pi-history" = { source = self + "/src/agent/extensions/pi-history"; force = true; };
     home.file.".pi/agent/extensions/pi-skill" = { source = self + "/src/agent/extensions/pi-skill"; force = true; };
     home.file.".pi/agent/extensions/pi-guard" = { source = self + "/src/agent/extensions/pi-guard"; force = true; };
     home.file.".pi/agent/extensions/pi-sandbox" = { source = self + "/src/agent/extensions/pi-sandbox"; force = true; };
+    home.file.".pi/agent/extensions/pi-float" = { source = self + "/src/agent/extensions/pi-float"; force = true; };
     home.file.".pi/agent/agents" = { source = self + "/src/agent/agents"; force = true; };
     home.file.".pi/agent/subagents.json" = { source = self + "/src/agent/subagents.json"; force = true; };
     home.file.".pi/agent/pi-lsp.json" = { source = self + "/src/agent/pi-lsp.json"; force = true; };
