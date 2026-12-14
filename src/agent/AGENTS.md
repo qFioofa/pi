@@ -26,8 +26,11 @@
   `mkdir`, `sed -i`, `git`-писатели, форматтеры, `find -delete`, `dd`,
   `tar -x`) с целью вне песочницы блокируются с путём и подсказкой
   `cp … /tmp/pi/`. Проект правится только в `build` (`/mode build`), и это
-  решение человека. Инварианты — `node scripts/sandbox-check.mts`,
-  статус — `/sandbox`.
+  решение человека. Режим хранится per-session
+  (`~/.pi/agent/pi-board-modes/<session-id>.json` и запись сессии): окно
+  с `/mode plan` не меняет режим другого, resume/fork и сабагенты
+  наследуют свой или родительский. Инварианты —
+  `node scripts/sandbox-check.mts`, статус — `/sandbox`.
 - Database work is read-only by default: `SELECT`/`EXPLAIN` only. Any DDL or
   `UPDATE`/`DELETE` needs a dry-run and explicit approval.
 

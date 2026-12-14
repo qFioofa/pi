@@ -48,7 +48,7 @@ src/
     ├── workflows/             # конфиг pi-dynamic-workflows (~/.pi/workflows)
     │   ├── settings.json      # бюджеты, concurrency, trigger, effort
     │   └── model-tiers.json   # small / medium / big → auto/*
-    ├── skills/                # plantuml, postgres-safety, rails-gem-selection, devops-runbook, ascii-*
+    ├── skills/                # plantuml, postgres-safety, rails-gem-selection, devops-runbook, ascii-*, book-to-skill, prompt-engineering-patterns
     └── themes/                # генерируется scripts/theme-sync.mjs
         ├── yugen-ash.json      # базовая, из opencode yugen-ash
         ├── yugen-ash-paper.json # базовая + тёплый фон промпта (активная)
@@ -118,7 +118,11 @@ Vim-скролл чата (когда редактор пуст): `ctrl+e/y` —
 угодно, `plan` не урезает набор тулов (планирование — это команды) и
 отличается только песочницей, `read` — чтение плюс правки в песочнице,
 `strict` — core + включённые фичи; все трое пишут только внутрь `/tmp/pi`
-(см. «Песочница записи»). `/graph` показывает тот же граф переходов,
+(см. «Песочница записи»). Режим принадлежит сессии: `/mode` в одном окне
+не меняет режим другого. Профиль пишется в запись сессии и в
+`~/.pi/agent/pi-board-modes/<session-id>.json`; новая сессия стартует в
+`build`, resume/fork и сабагенты наследуют свой или родительский режим.
+`/graph` показывает тот же граф переходов,
 `/ask Вопрос? | Вариант A | Вариант B` —
 интерактивный вопрос в стиле opencode: под вариантами — ряд
 `submit · write · cancel`, `write` открывает строку ввода и дописывает
@@ -164,11 +168,11 @@ Vim-скролл чата (когда редактор пуст): `ctrl+e/y` —
 
 Блок возвращает причину и путь: `pi-sandbox · plan mode writes only inside
 /tmp/pi`, а дальше — `cp src/a.rb /tmp/pi/` и работа с копией. Переключаться
-на build модель не может — это выбор пользователя. Инварианты (89 случаев:
+на build модель не может — это выбор пользователя. Инварианты (93 случая:
 что должно пройти и что должно упереться) гоняются без Pi:
 
 ```bash
-node scripts/sandbox-check.mts          # 89 invariants hold
+node scripts/sandbox-check.mts          # 93 invariants hold
 node scripts/sandbox-check.mts --trace  # каждый разобранный случай
 ```
 
@@ -357,7 +361,9 @@ queued или завершённые не более 5 минут назад) и
 и `parentAgentId`. `/agent` или leader `i g` открывают список и полную
 карточку выбранного (`/agent` не спорит с `/agents` самого пакета).
 
-Состояние панели хранится в `~/.pi/agent/pi-board.json` (writable, не в git).
+Состояние панели (тумблеры фич, `baseTools`) хранится в
+`~/.pi/agent/pi-board.json` (writable, не в git); режим сессии — отдельно,
+в `~/.pi/agent/pi-board-modes/<session-id>.json` и в записи сессии.
 
 ### Плавающее окно: lazygit и nvim
 
@@ -669,7 +675,7 @@ Pi, который запущен в системе:
 
 ```bash
 node scripts/skill-chip.mts --rows   # чип: перехват /skill:, transform, ширина
-node scripts/sandbox-check.mts       # запись: 89 случаев «пройдёт / упрётся в /tmp/pi»
+node scripts/sandbox-check.mts       # запись: 93 случая «пройдёт / упрётся в /tmp/pi»
 node scripts/float-check.mts         # окно: бинарники, геометрия, argv, кадр, контракт
 node scripts/float-check.mts --live --e2e  # + реальный tmux и реальный lazygit в окне
 node scripts/cat-preview.mts idle    # кот: кадры, бюджет чернил, --tones = сетка слоёв
@@ -809,6 +815,8 @@ Home Manager создаёт симлинки на файлы конфигура�
 управляются репозиторием. Правьте файлы здесь, а не в `~/.pi/agent`.
 
 Runtime-состояние (`sessions/`, `logs/`, `auth.json`, `pi-board.json`,
-`pi-model.json`, `~/.pi/workflows/projects/`) не коммитится; `pi-board.json`
-хранит только локальные переключатели панели, `pi-model.json` — последнюю
-выбранную модель, `~/.pi/workflows/projects/` — журналы и runs оркестратора.
+`pi-board-modes/`, `pi-model.json`, `~/.pi/workflows/projects/`) не
+коммитится; `pi-board.json` хранит только локальные переключатели панели,
+`pi-board-modes/<session-id>.json` — режим конкретной сессии, `pi-model.json`
+— последнюю выбранную модель, `~/.pi/workflows/projects/` — журналы и runs
+оркестратора.

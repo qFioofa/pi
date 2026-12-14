@@ -15,7 +15,7 @@
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { readdirSync } from "node:fs";
-import { loadState, type TrimProfile } from "../_shared/features.ts";
+import { resolveSessionProfile, type TrimProfile } from "../_shared/features.ts";
 import {
   SANDBOX_ROOT,
   bashWritesOutsideSandbox,
@@ -83,11 +83,12 @@ function blocked(profile: TrimProfile, lines: string[]): { block: true; reason: 
 }
 
 export default function piSandbox(pi: ExtensionAPI) {
-  function profile(): TrimProfile {
-    // Pi-board owns the mode; re-reading the small state file keeps this hook
-    // honest even when the mode changed in another panel or before a fork.
+  function profile(ctx?: ExtensionContext): TrimProfile {
+    // The mode is per session: read this session's record so another Pi
+    // process switching `/mode` cannot widen or narrow this sandbox. Falls
+    // back to the session's parent / the subagent host when no record exists.
     try {
-      return loadState().profile;
+      return resolveSessionProfile(ctx);
     } catch {
       return "off";
     }
@@ -98,7 +99,7 @@ export default function piSandbox(pi: ExtensionAPI) {
   });
 
   pi.on("tool_call", (event, ctx: ExtensionContext) => {
-    const mode = profile();
+    const mode = profile(ctx);
     if (!isSandboxed(mode)) return undefined;
 
     const input = (event.input ?? {}) as Record<string, unknown>;

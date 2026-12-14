@@ -35,7 +35,9 @@ import {
   probeMcpServers,
   readCpuLoad,
   readRam,
+  resolveSessionProfile,
   saveState,
+  setHostProfile,
   scopeLabel,
   type FeatureDef,
   type FeatureId,
@@ -775,6 +777,7 @@ export function agentDetailLines(theme: Theme, view: AgentView): string[] {
 
 export default function piBoard(pi: ExtensionAPI) {
   let state = loadState();
+  let recorded: TrimProfile | undefined;
   let lastCtx: ExtensionContext | undefined;
   let sessionCost = 0;
   let usageSeen = 0;
@@ -1819,9 +1822,21 @@ export default function piBoard(pi: ExtensionAPI) {
     uiTui?.requestRender();
   }
 
+  function record(profile: TrimProfile): void {
+    if (recorded === profile) return;
+    recorded = profile;
+    try {
+      pi.appendEntry("pi-board:mode", { profile });
+    } catch {
+      // Older hosts: the per-session file still carries the mode.
+    }
+  }
+
   function apply(ctx: ExtensionContext) {
     applyState(pi, state);
-    saveState(state);
+    saveState(state, ctx.sessionManager.getSessionId());
+    if (ctx.hasUI) setHostProfile(state.profile);
+    record(state.profile);
     refresh(ctx);
   }
 
@@ -2840,6 +2855,10 @@ export default function piBoard(pi: ExtensionAPI) {
 
   pi.events.on("pi-board:refresh", () => {
     state = loadState();
+    state.profile = resolveSessionProfile(lastCtx);
+    state.enabled.trim = state.profile !== "off";
+    recorded = state.profile;
+    if (lastCtx?.hasUI) setHostProfile(state.profile);
     if (lastCtx) refresh(lastCtx);
   });
 
@@ -3236,6 +3255,10 @@ export default function piBoard(pi: ExtensionAPI) {
 
   pi.on("session_start", async (_event, ctx) => {
     state = loadState();
+    state.profile = resolveSessionProfile(ctx);
+    state.enabled.trim = state.profile !== "off";
+    recorded = state.profile;
+    if (ctx.hasUI) setHostProfile(state.profile);
     usageSeen = 0;
     sessionCost = 0;
     lastUser = "";
@@ -3254,8 +3277,8 @@ export default function piBoard(pi: ExtensionAPI) {
     revealSession();
     if (state.baseTools.length === 0) {
       state.baseTools = pi.getActiveTools();
-      saveState(state);
     }
+    saveState(state, ctx.sessionManager.getSessionId());
     applyState(pi, state);
     inputUnsubscribe?.();
     inputUnsubscribe = undefined;

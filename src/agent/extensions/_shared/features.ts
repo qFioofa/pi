@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 export type FeatureId =
@@ -211,6 +211,130 @@ export function statePath(): string {
   return join(getAgentDir(), "pi-board.json");
 }
 
+/**
+ * The mode belongs to a session, not to the machine. Two Pi processes share
+ * `pi-board.json`; before, the last `/mode` written there was also the mode
+ * every other process's sandbox and board read. Keep the shared file for
+ * feature toggles, but persist each session's profile under its own id so
+ * concurrent sessions cannot steal each other's mode.
+ */
+export const DEFAULT_PROFILE: TrimProfile = "off";
+
+export interface SessionManagerLike {
+  getSessionId?: () => string;
+  getSessionName?: () => string | undefined;
+  getEntries?: () => readonly unknown[];
+  getHeader?: () => { parentSession?: string } | null;
+}
+
+export interface SessionContextLike {
+  hasUI?: boolean;
+  sessionManager?: SessionManagerLike;
+}
+
+function isTrimProfile(value: unknown): value is TrimProfile {
+  return value === "off" || value === "strict" || value === "read" || value === "plan";
+}
+
+function sessionProfilesDir(): string {
+  return join(getAgentDir(), "pi-board-modes");
+}
+
+function sessionProfilePath(sessionId: string): string {
+  return join(sessionProfilesDir(), `${sessionId}.json`);
+}
+
+export function loadSessionProfile(sessionId: string | undefined): TrimProfile | undefined {
+  if (!sessionId) return undefined;
+  const path = sessionProfilePath(sessionId);
+  if (!existsSync(path)) return undefined;
+  try {
+    const raw = JSON.parse(readFileSync(path, "utf8")) as { profile?: unknown };
+    return isTrimProfile(raw.profile) ? raw.profile : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function saveSessionProfile(
+  sessionId: string | undefined,
+  profile: TrimProfile,
+): void {
+  if (!sessionId) return;
+  const path = sessionProfilePath(sessionId);
+  mkdirSync(dirname(path), { recursive: true });
+  const temp = `${path}.${process.pid}.tmp`;
+  writeFileSync(temp, `${JSON.stringify({ profile }, null, 2)}\n`, "utf8");
+  renameSync(temp, path);
+}
+
+/** Latest mode a session recorded in its own entries (survives resume/fork). */
+export function profileFromEntries(entries: readonly unknown[]): TrimProfile | undefined {
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index] as {
+      type?: string;
+      customType?: string;
+      data?: { profile?: unknown };
+    };
+    if (entry?.type === "custom" && entry.customType === "pi-board:mode" && isTrimProfile(entry.data?.profile)) {
+      return entry.data.profile;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Session id encoded in a session file name (`<timestamp>_<id>.jsonl`). The
+ * timestamp has no underscores, so the first underscore is the delimiter.
+ */
+function sessionIdFromFile(file: string | undefined): string | undefined {
+  if (!file) return undefined;
+  const name = basename(file).replace(/\.jsonl$/, "");
+  const separator = name.indexOf("_");
+  return separator >= 0 ? name.slice(separator + 1) : undefined;
+}
+
+function parentProfile(manager: SessionManagerLike | undefined): TrimProfile | undefined {
+  const parentFile = manager?.getHeader?.()?.parentSession;
+  return loadSessionProfile(sessionIdFromFile(parentFile));
+}
+
+/** Set by the interactive session so spawned subagents inherit its mode. */
+let hostProfile: TrimProfile | undefined;
+
+export function setHostProfile(profile: TrimProfile): void {
+  hostProfile = profile;
+}
+
+function isSubagent(ctx: SessionContextLike | undefined): boolean {
+  if (!ctx || ctx.hasUI !== false) return false;
+  const name = ctx.sessionManager?.getSessionName?.();
+  return typeof name === "string" && /#[0-9a-f]{8}$/.test(name);
+}
+
+/**
+ * Mode for the given session: its own entry/file first, then the parent it was
+ * forked or spawned from, then the host process's mode for subagents, then the
+ * default. Never the last mode another process happened to write.
+ */
+export function resolveSessionProfile(ctx: SessionContextLike | undefined): TrimProfile {
+  const manager = ctx?.sessionManager;
+  const id = manager?.getSessionId?.();
+  if (!id) return hostProfile ?? loadState().profile;
+
+  const saved = loadSessionProfile(id);
+  if (saved) return saved;
+
+  const fromEntries = manager?.getEntries ? profileFromEntries(manager.getEntries()) : undefined;
+  if (fromEntries) return fromEntries;
+
+  const parent = parentProfile(manager);
+  if (parent) return parent;
+
+  if (isSubagent(ctx)) return hostProfile ?? loadState().profile;
+  return DEFAULT_PROFILE;
+}
+
 export function loadState(): BoardState {
   const fallback = defaultState();
   const path = statePath();
@@ -232,12 +356,13 @@ export function loadState(): BoardState {
   }
 }
 
-export function saveState(state: BoardState): void {
+export function saveState(state: BoardState, sessionId?: string): void {
   const path = statePath();
   mkdirSync(dirname(path), { recursive: true });
-  const temp = `${path}.tmp`;
+  const temp = `${path}.${process.pid}.tmp`;
   writeFileSync(temp, `${JSON.stringify(state, null, 2)}\n`, "utf8");
   renameSync(temp, path);
+  saveSessionProfile(sessionId, state.profile);
 }
 
 export function featureEnabled(state: BoardState, id: FeatureId): boolean {

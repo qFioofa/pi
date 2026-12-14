@@ -5,8 +5,8 @@ set -euo pipefail
 #
 # By default the target is ~/.pi/agent and files are symlinked from this
 # repository, mirroring nix/hm-module.nix. Runtime state (sessions, auth,
-# logs, pi-board.json, pi-model.json, installed packages, saved workflows) is
-# left untouched.
+# logs, pi-board.json, pi-board-modes/, pi-model.json, installed packages,
+# saved workflows) is left untouched.
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
@@ -233,6 +233,6 @@ if ! command -v plantuml >/dev/null 2>&1; then
   say "warn: plantuml not found in PATH; the plantuml tool will fail"
 fi
 
-say "runtime state (sessions, auth, logs, pi-board.json, pi-model.json,"
-say "saved workflows, project runs) was not touched"
+say "runtime state (sessions, auth, logs, pi-board.json, pi-board-modes,"
+say "pi-model.json, saved workflows, project runs) was not touched"
 say "run 'pi' to install the pinned packages from settings.json on first start"

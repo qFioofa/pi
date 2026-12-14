@@ -20,6 +20,7 @@ import {
   ensureSandbox,
   insideSandbox,
 } from "../src/agent/extensions/_shared/sandbox.ts";
+import { saveSessionProfile } from "../src/agent/extensions/_shared/features.ts";
 import piSandbox from "../src/agent/extensions/pi-sandbox/index.ts";
 
 const trace = process.argv.slice(2).includes("--trace");
@@ -211,6 +212,50 @@ expect(callTool("bash", { command: `mv src/a.rb ${join(base, "elsewhere")}` }), 
 setMode("off");
 expect(!callTool("edit", { path: "src/a.rb" }), "build edits the project");
 expect(!callTool("bash", { command: "rm -rf src" }), "build runs rm -rf without the sandbox");
+
+// --- mode is per session --------------------------------------------------
+// Two Pi processes share ~/.pi/agent; the sandbox must read the mode of the
+// session in ctx, not the last profile another session wrote to pi-board.json.
+function sessionContext(id: string) {
+  return {
+    cwd,
+    hasUI: true,
+    sessionManager: {
+      getSessionId: () => id,
+      getSessionName: () => id,
+      getEntries: () => [],
+      getHeader: () => null,
+    },
+  };
+}
+
+function callToolAs(id: string, toolName: string, input: Record<string, unknown>): boolean {
+  const result = handlers.tool_call?.({ toolName, input }, sessionContext(id)) as
+    | { block?: boolean }
+    | undefined;
+  return result?.block === true;
+}
+
+saveSessionProfile("session-a", "plan");
+saveSessionProfile("session-b", "off");
+expect(
+  callToolAs("session-a", "edit", { path: "src/a.rb" }),
+  "session A in plan blocks a project edit",
+);
+expect(
+  !callToolAs("session-b", "edit", { path: "src/a.rb" }),
+  "session B in build edits the project despite A's plan",
+);
+
+saveSessionProfile("session-b", "strict");
+expect(
+  callToolAs("session-a", "edit", { path: "src/a.rb" }),
+  "session A stays plan after B switches",
+);
+expect(
+  callToolAs("session-b", "edit", { path: "src/a.rb" }),
+  "session B strict blocks a project edit",
+);
 
 expect("sandbox" in commands, "/sandbox is registered");
 
