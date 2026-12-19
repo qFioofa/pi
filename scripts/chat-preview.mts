@@ -40,7 +40,7 @@ interface ThemeFile {
 }
 
 const themeFile = JSON.parse(
-  readFileSync(join(ROOT, "src/agent/themes/yugen-ash-paper.json"), "utf8"),
+  readFileSync(join(ROOT, "src/agent/themes/yugen-ash.json"), "utf8"),
 ) as ThemeFile;
 
 function resolveToken(token: string | undefined, depth = 0): string | undefined {

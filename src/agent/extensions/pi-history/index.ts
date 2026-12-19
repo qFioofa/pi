@@ -66,7 +66,7 @@ export default function piHistory(pi: ExtensionAPI) {
     description: "Alias for /resume: pick a session from history and resume it",
     handler: async (_args, ctx) => {
       if (ctx.mode !== "tui") {
-        ctx.ui.notify("history: the session picker needs the interactive UI (use `pi --resume`)", "warning");
+        ctx.ui.notify("history: the session picker needs the interactive UI (use `pi --resume`)", "info");
         return;
       }
       const sessionPath = await pickSession(ctx);

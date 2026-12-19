@@ -49,7 +49,11 @@ feed("subagents:started", {
   startedAt: now - 12_000,
 });
 for (let turn = 0; turn < 3; turn += 1) {
-  feed("subagents:usage", { id: "agent-reviewer-1", type: "reviewer", usage: {} });
+  feed("subagents:usage", {
+    id: "agent-reviewer-1",
+    type: "reviewer",
+    usage: { input: 3000, output: 1000, cacheWrite: 0, cacheRead: 99_999, cost: { total: 0.01 } },
+  });
 }
 feed("subagents:compacted", {
   id: "agent-reviewer-1",
@@ -58,7 +62,6 @@ feed("subagents:compacted", {
   compactionCount: 1,
 });
 const live = liveAgentViews(views, now)[0];
-live.tokens = 12_400;
 live.ctxPercent = 34;
 
 feed("subagents:completed", {
@@ -98,8 +101,10 @@ check(text.includes("agents · 2/3"), "header should count active/total (2/3)");
 check(text.includes("reviewer"), "running agent is listed");
 check(text.includes("Explore"), "completed agent is listed");
 check(text.includes("3 turns"), "turns come from subagents:usage");
+check(text.includes("12k"), "tokens accumulate from subagents:usage deltas (cacheRead excluded)");
 check(text.includes("↻1"), "compactions come from subagents:compacted");
 check(text.includes("34%"), "ctx% is rendered");
+check(live.cost > 0.029 && live.cost < 0.031, "cost accumulates from subagents:usage deltas");
 check(text.includes("│   ✦ general-purpose"), "nested agent is indented");
 check(
   lines.every((line) => strip(line).length <= width),

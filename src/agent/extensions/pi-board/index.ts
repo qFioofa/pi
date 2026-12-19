@@ -12,7 +12,6 @@ import {
   Key,
   isViewportTUI,
   matchesKey,
-  mixColors,
   parseColor,
   truncateToWidth,
   visibleWidth,
@@ -48,7 +47,6 @@ import { arrowAlias } from "../_shared/keys.ts";
 import {
   CRIMSON,
   G,
-  INK,
   accent,
   cursorMark,
   tag,
@@ -69,6 +67,7 @@ import { cardLines, selectOverlay } from "../_shared/overlay.ts";
 import { compactAt, ctxMeter, ctxShare, ctxTone } from "../_shared/ctx.ts";
 import { catFrameRich, type CatTone } from "../_shared/cat.ts";
 import { bindLeader, openLeader, registerLeader } from "../_shared/leader.ts";
+import { installQuietMainScreen } from "../_shared/main-screen.ts";
 
 const PLANTUML_SCHEMA = Type.Object({
   source: Type.String({ description: "PlantUML source text" }),
@@ -202,22 +201,13 @@ const CAT_TONE: Record<Exclude<CatTone, "fur">, OcColor> = {
   bowl: "violet",
 };
 
-/** Mode pill: every mode has its own background, the current one is bold. */
+/** Mode chip: mode color in the foreground, no filled background. */
 function modeChip(theme: Theme, profile: TrimProfile, width = 0, active = true): string {
   const label = modeLabel(profile).padEnd(width);
   return theme.style(`[${label}]`, {
-    fg: INK,
-    bg: parseColor(MODE_HEX[profile]),
+    fg: parseColor(MODE_HEX[profile]),
     bold: active,
   });
-}
-
-/**
- * Panel chrome color for the input box: the neutral surface, never the warm
- * `userMessageBg` tint that belongs to user bubbles (paper theme).
- */
-function panelBackground(theme: Theme | undefined): Color {
-  return theme?.colors?.["toolPendingBg"] ?? parseColor("#1E1E1E");
 }
 
 type EditorArgs = ConstructorParameters<typeof CustomEditor>;
@@ -268,9 +258,9 @@ class BoardEditor extends CustomEditor {
 
     const theme = this.themeOf();
     const modeColor = parseColor(MODE_HEX[this.profileOf()]);
-    // Chrome, not content: a paper-tinted base mixed with the mode color read
-    // as rust under green/cyan, so the input keeps the neutral surface instead.
-    const bg = mixColors(panelBackground(theme), modeColor, 0.12);
+    // No panel fill: the input box sits on the same background as the chat,
+    // the mode shows only in the frame/prompt color.
+    const bg = oc("bg");
     const tint = (text: string, bold = false): string =>
       theme ? theme.style(text, { fg: modeColor, bg, bold }) : text;
     const body = (text: string): string => (theme ? theme.style(text, { bg }) : text);
@@ -384,7 +374,14 @@ interface AgentEventPayload {
   durationMs?: number;
   toolUses?: number;
   tokens?: { total?: number };
-  usage?: { cost?: { total?: number } };
+  usage?: {
+    input?: number;
+    output?: number;
+    cacheRead?: number;
+    cacheWrite?: number;
+    totalTokens?: number;
+    cost?: { total?: number };
+  };
   compactionCount?: number;
   model?: string;
   thinking?: string;
@@ -642,10 +639,21 @@ export function ingestAgentEvent(
   if (event.compactionCount != null) {
     view.compactions = Math.max(view.compactions, event.compactionCount);
   }
-  const tokens = event.tokens?.total;
-  if (typeof tokens === "number" && tokens > view.tokens) view.tokens = tokens;
-  const cost = Number(event.usage?.cost?.total ?? 0) || 0;
-  if (cost > view.cost) view.cost = cost;
+  if (channel === "subagents:usage") {
+    // Per-message spend: accumulate the display total (cacheRead excluded, as
+    // in the package's own `tokens`) plus that one message's cost.
+    const u = event.usage;
+    const delta = Number(u?.input ?? 0) + Number(u?.output ?? 0) + Number(u?.cacheWrite ?? 0);
+    if (delta > 0) view.tokens += delta;
+    const deltaCost = Number(u?.cost?.total ?? 0) || 0;
+    if (deltaCost > 0) view.cost += deltaCost;
+  } else {
+    // Lifecycle events carry cumulative spend: never move a figure backwards.
+    const tokens = event.tokens?.total;
+    if (typeof tokens === "number" && tokens > view.tokens) view.tokens = tokens;
+    const cost = Number(event.usage?.cost?.total ?? 0) || 0;
+    if (cost > view.cost) view.cost = cost;
+  }
   if (event.model) view.model = event.model;
   if (event.thinking) view.thinking = event.thinking;
   if (event.parentAgentId) view.parentAgentId = event.parentAgentId;
@@ -776,6 +784,7 @@ export function agentDetailLines(theme: Theme, view: AgentView): string[] {
 }
 
 export default function piBoard(pi: ExtensionAPI) {
+  installQuietMainScreen();
   let state = loadState();
   let recorded: TrimProfile | undefined;
   let lastCtx: ExtensionContext | undefined;
@@ -1051,8 +1060,9 @@ export default function piBoard(pi: ExtensionAPI) {
   function pillLine(room: number): { plain: string; styled: string } {
     const ctx = lastCtx;
     const theme = uiTheme;
-    // Plain text when no theme is available yet; the fallback keeps the type concrete.
-    const bg = theme?.colors.userMessageBg ?? parseColor("#151515");
+    // The chip sits on the terminal background (no bubble fill), so its
+    // interior blends with the chat instead of drawing a tinted curtain.
+    const bg = oc("bg");
     const reveal = Date.now() < sessionRevealUntil;
     const project = ctx ? basename(ctx.cwd) || "~" : "~";
     const name = sessionName.trim() || "untitled";
@@ -1194,7 +1204,7 @@ export default function piBoard(pi: ExtensionAPI) {
     room: number,
   ): { top: string; content: string; bottom: string; width: number } {
     const theme = uiTheme;
-    const bg = theme?.colors.userMessageBg ?? parseColor("#151515");
+    const bg = oc("bg");
     const color = parseColor(MODE_HEX[state.profile]);
     const paint = (text: string, fg: Color): string =>
       theme ? theme.style(text, { fg, bg }) : text;
@@ -1502,6 +1512,10 @@ export default function piBoard(pi: ExtensionAPI) {
 
   function ingestAgent(channel: string, data: unknown): void {
     if (!ingestAgentEvent(agentViews, channel, data)) return;
+    // Events are the sync: pull the live record on the same tick instead of
+    // waiting for the next detail poll, so ctx% and turns never trail the
+    // event that caused them.
+    agentEnrichedAt = enrichAgentViews(agentViews, 0, subagentsManager(), Date.now());
     if (!uiTui) return;
     syncProjectPill();
     uiTui.requestRender();
@@ -1766,7 +1780,7 @@ export default function piBoard(pi: ExtensionAPI) {
     action: "toggle" | "show" | "hide" = "toggle",
   ) {
     if (!ctx.hasUI || ctx.mode !== "tui") {
-      ctx.ui.notify("info panel requires TUI mode", "warning");
+      ctx.ui.notify("info panel requires TUI mode", "info");
       return;
     }
     if (action === "show") sideVisible = true;
@@ -1780,11 +1794,11 @@ export default function piBoard(pi: ExtensionAPI) {
     action: "toggle" | "show" | "hide" = "toggle",
   ) {
     if (!ctx.hasUI || ctx.mode !== "tui") {
-      ctx.ui.notify("chat panel requires TUI mode", "warning");
+      ctx.ui.notify("chat panel requires TUI mode", "info");
       return;
     }
     if (!RAIL_ENABLED) {
-      ctx.ui.notify("left panel is off in this build (PI_RAIL=1 brings it back)", "warning");
+      ctx.ui.notify("left panel is off in this build (PI_RAIL=1 brings it back)", "info");
       return;
     }
     if (action === "show") chatVisible = true;
@@ -1798,7 +1812,7 @@ export default function piBoard(pi: ExtensionAPI) {
     action: "toggle" | "show" | "hide" = "toggle",
   ) {
     if (!ctx.hasUI || ctx.mode !== "tui") {
-      ctx.ui.notify("KEYS section requires TUI mode", "warning");
+      ctx.ui.notify("KEYS section requires TUI mode", "info");
       return;
     }
     if (action === "show") menuVisible = true;
@@ -2031,7 +2045,7 @@ export default function piBoard(pi: ExtensionAPI) {
             const marker = cursorMark(theme, selected);
             const mark = kept ? `${theme.fg("success", G.check || "*")} ` : "  ";
             const label = selected
-              ? theme.style(`${index + 1}. ${option}`, { fg: INK, bg: CRIMSON, bold: true })
+              ? theme.style(`${index + 1}. ${option}`, { fg: oc("accent"), bold: true })
               : theme.fg("text", `${index + 1}. ${option}`);
             lines.push(`${marker}${mark}${label}`);
           });
@@ -2049,7 +2063,7 @@ export default function piBoard(pi: ExtensionAPI) {
           const chips = ASK_ACTIONS.map((action, index) => {
             const focused = !writing && actionIndex() === index;
             return focused
-              ? theme.style(` ${action} `, { fg: INK, bg: CRIMSON, bold: true })
+              ? theme.style(` ${action} `, { fg: oc("accent"), bold: true })
               : theme.style(` ${action} `, { fg: oc("muted") });
           });
           lines.push(` ${chips.join(" ")}`);
@@ -2286,11 +2300,6 @@ export default function piBoard(pi: ExtensionAPI) {
           "muted",
           RAIL_ENABLED ? "space leader · [ ] category · ctrl+space cmds" : "space leader · ctrl+space cmds",
         ),
-      ),
-      item(
-        G.categories || "=",
-        "agents",
-        theme.fg("muted", "/parallel · /workflows · /orchestrate"),
       ),
     ];
     return lines.map((line) => centerLine(line, width));
@@ -2556,7 +2565,7 @@ export default function piBoard(pi: ExtensionAPI) {
             const on = featureOn(feature);
             const mark = theme.fg(on ? "success" : "dim", on ? G.on || "●" : G.off || "○");
             const name = selected
-              ? theme.style(feature.label, { fg: INK, bg: CRIMSON, bold: true })
+              ? theme.style(feature.label, { fg: oc("accent"), bold: true })
               : theme.fg("text", feature.label);
             lines.push(`${marker}${mark} ${name}  ${theme.fg("muted", feature.hint)}`);
           });
@@ -2701,7 +2710,7 @@ export default function piBoard(pi: ExtensionAPI) {
             const marker = cursorMark(theme, selected);
             const num = theme.fg("dim", String(index + 1).padStart(2, " "));
             const label = selected
-              ? theme.style(task, { fg: INK, bg: CRIMSON, bold: true })
+              ? theme.style(task, { fg: oc("accent"), bold: true })
               : theme.fg("text", task);
             lines.push(`${marker}${num} ${label}`);
           });
@@ -2845,11 +2854,11 @@ export default function piBoard(pi: ExtensionAPI) {
         ctx.ui.notify(`parallel: ${plan.tasks.length} agents started (${plan.tier})`, "info");
       } else {
         await send(prompt);
-        ctx.ui.notify("parallel: workflow package not found; sent the plan to the agent", "warning");
+        ctx.ui.notify("parallel: workflow package not found; sent the plan to the agent", "info");
       }
     } catch {
       ctx.ui.setEditorText(prompt);
-      ctx.ui.notify("parallel: could not start the turn; prompt is in the editor", "warning");
+      ctx.ui.notify("parallel: could not start the turn; prompt is in the editor", "info");
     }
   }
 
@@ -2894,7 +2903,7 @@ export default function piBoard(pi: ExtensionAPI) {
         return;
       }
       if (!setMode(ctx, value)) {
-        ctx.ui.notify("usage: /mode [build|plan|read|strict|next]", "warning");
+        ctx.ui.notify("usage: /mode [build|plan|read|strict|next]", "info");
       }
     },
   });
@@ -2920,7 +2929,7 @@ export default function piBoard(pi: ExtensionAPI) {
       const question = parts[0] ?? "";
       const options = parts.slice(1);
       if (!question || options.length === 0) {
-        ctx.ui.notify("usage: /ask Question? | Option A | Option B", "warning");
+        ctx.ui.notify("usage: /ask Question? | Option A | Option B", "info");
         return;
       }
       const picked = await askQuestion(ctx, question, options);
@@ -2960,7 +2969,7 @@ export default function piBoard(pi: ExtensionAPI) {
         (row) => row.group === value || row.label.toLowerCase() === value,
       );
       if (index < 0) {
-        ctx.ui.notify(`usage: /categories [${nav.map((row) => row.group).join("|")}]`, "warning");
+        ctx.ui.notify(`usage: /categories [${nav.map((row) => row.group).join("|")}]`, "info");
         return;
       }
       categoryCursor = index;
@@ -2975,7 +2984,7 @@ export default function piBoard(pi: ExtensionAPI) {
     handler: async (args, ctx) => {
       const action = args.trim() as "show" | "hide" | "toggle" | "";
       if (action && !["show", "hide", "toggle"].includes(action)) {
-        ctx.ui.notify("usage: /sidebar [show|hide|toggle]", "warning");
+        ctx.ui.notify("usage: /sidebar [show|hide|toggle]", "info");
         return;
       }
       await toggleSidebar(ctx, action || "toggle");
@@ -3012,7 +3021,7 @@ export default function piBoard(pi: ExtensionAPI) {
     handler: async (args, ctx) => {
       const action = args.trim() as "show" | "hide" | "toggle" | "";
       if (action && !["show", "hide", "toggle"].includes(action)) {
-        ctx.ui.notify("usage: /chatbar [show|hide|toggle]", "warning");
+        ctx.ui.notify("usage: /chatbar [show|hide|toggle]", "info");
         return;
       }
       await toggleChat(ctx, action || "toggle");
@@ -3029,7 +3038,7 @@ export default function piBoard(pi: ExtensionAPI) {
     handler: async (args, ctx) => {
       const action = args.trim() as "show" | "hide" | "toggle" | "";
       if (action && !["show", "hide", "toggle"].includes(action)) {
-        ctx.ui.notify("usage: /menu [show|hide|toggle]", "warning");
+        ctx.ui.notify("usage: /menu [show|hide|toggle]", "info");
         return;
       }
       await toggleMenu(ctx, action || "toggle");

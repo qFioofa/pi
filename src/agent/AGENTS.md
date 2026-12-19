@@ -80,7 +80,7 @@
   ширина по контенту), т.е. ровно по центру chat-колонки, а не терминала:
   когда справа раскрывается колонка agents или скрывается sidebar, чип
   сдвигается вместе с чатом и не съезжает на панель. `⌂ <проект> · <сессия> · ◔ <токены> · ↪ <ветка>[*]
-  · ⚙ N · ⠋ 2.4s · Σ 12m30s <glyph>` на surface-фоне, в рамке `╭─╮ │ ╰─╯` цветом
+  · ⚙ N · ⠋ 2.4s · Σ 12m30s <glyph>` на фоне терминала (без заливки), в рамке `╭─╮ │ ╰─╯` цветом
   режима (build green / plan cyan / read yellow / strict red): три строки,
   поэтому первые две строки header-карточки он перекрывает — это плата за
   единственное окно с рамкой;
@@ -132,11 +132,13 @@
   rule, mode-flow `[build] → [plan] → [read] → [strict]`, пункты
   `context` (ctx tokens/300k + % бюджета compact + метр `▰▰▰▱▱▱▱▱` из
   `ctxMeter`, rules/skills/prompts/tools),
-  `model`/`project`/`scope`/`keys`/`agents` друг за другом. Каждая
+  `model`/`project`/`scope`/`keys` друг за другом. Каждая
   строка клиппится по ширине центральной колонки — rail и sidebar
   не перекрываются. Нативный блок Pi core
   `[Context]/[Skills]/[Prompts]/[Extensions]` выключен через
   `quietStartup: "header"`, его данные показывает строка `context`.
+  Дублировавшая палитру строка `agents` (`/parallel · /workflows ·
+  /orchestrate`) из карточки убрана.
   Справа sidebar 32 колонки с левой линией `│`: activity (с `▸ queued`,
   когда `ctx.hasPendingMessages()`), `session`
   (mode/model/branch/scope/msgs), `usage`
@@ -162,30 +164,46 @@
   green/yellow/cyan/red = `success`/`warning`/`seafoam`/`error`,
   `muted #A9A9A9`, `border #505050` (`overlay`, не `colors.border`).
   Руками палитру не правят: меняется opencode-тема → `theme-sync` →
-  `--check`. У `mode`-chip
-  background цветом режима (build/plan/read/strict), выбранные пункты и
-  активная категория тоже с background, `ctx`/`cpu`/`ram` меняют цвет
+  `--check`. У `mode`-chip цвет режима (build/plan/read/strict) только в
+  тексте, выбранные пункты и активная категория — акцентом и bold без
+  фоновой плашки, `ctx`/`cpu`/`ram` меняют цвет
   при росте (`ctx` — рампа green → yellow → red по 50k-ступеням, см. выше).
   `ram` — `used/total g %` из `/proc/meminfo` + `pi <rss>`
   (`process.memoryUsage()`), т.е. сколько занимает сам Pi.
 - Ввод — как в opencode: `CustomEditor` с рамкой `╭─ <mode> ─…─╮`,
-  `│ ❯ текст` и `╰─…─╯`; цвет рамки и background меняются вместе с MODE;
-  история, autocomplete, submit и мышь работают.
+  `│ ❯ текст` и `╰─…─╯`; фон — `oc("bg")` (без заливки), цвет рамки и промпта
+  меняются вместе с MODE; история, autocomplete, submit и мышь работают.
 - Справа от sidebar — колонка `agents` (30 колонок, `@tintinweb/pi-subagents`
   через `pi.events`): живёт только пока в сессии есть агенты — running /
   queued или завершённые не дольше `AGENT_KEEP_MS` (5 мин), и только на
   ширине ≥ `AGENT_MIN_COLS` (128), поэтому чат не сужается впустую. Строки —
   тип со спиннером, `status · N turns`, `tokens · ctx% ↻compactions`,
   описание; активные сверху, завершённые по свежести, вложенные с отступом.
-  События дают статус/turns/токены/↻, а ctx% и точные turns берутся из
-  живого record (`globalThis[Symbol.for("pi-subagents:manager")]`,
-  `getSessionStats`, обновление раз в `AGENT_DETAIL_MS`); без пакета
-  регистр/события отсутствуют — колонка просто не появляется. `↻N` —
-  компакции, `ctx%` красится как в sidebar (≥70% yellow, ≥85% red).
+  События дают статус/turns/токены/стоимость/↻, а ctx% и точные turns берутся
+  из живого record (`globalThis[Symbol.for("pi-subagents:manager")]`,
+  `getSessionStats`). Каждое `subagents:*` сразу же (без ожидания
+  `AGENT_DETAIL_MS`) подтягивает record и перерисовывает колонку, поэтому
+  панель не отстаёт от событий; фоновый опрос раз в `AGENT_DETAIL_MS`
+  остаётся только для тика. `subagents:usage` — дельта на сообщение:
+  токены (`input+output+cacheWrite`, без `cacheRead`) и стоимость
+  суммируются, turns инкрементом; lifecycle-события несут кумулятив (max).
+  Без пакета регистр/события отсутствуют — колонка просто не появляется.
+  `↻N` — компакции, `ctx%` красится как в sidebar (≥70% yellow, ≥85% red).
   Детали — `/agent` / leader `i g`.
 - Под редактором — строка хинтов (`space leader · [ ] category ·
   ⏎ send · ⇥ mode · ctrl+space cmds`, в работе `esc stop · ctrl+o
   expand · ctrl+space cmds`). Футер убран.
+- Главный экран без предупреждений (`_shared/main-screen.ts`): на
+  прототипе `InteractiveMode` (экспортируется пакетом и совпадает с живым
+  классом через alias загрузчика) глушатся `showWarning`,
+  `renderProjectTrustWarningIfNeeded`, `showNewVersionNotification`,
+  `showPackageUpdateNotification`, `addCompactionCostNotice`,
+  `maybeShowThinkingDropNotice`, `maybeShowCacheMissNotice`,
+  `addCacheMissNotice`, а `showLoadedResources` не рисует диагностику при
+  скрытом listing. `showError` остаётся. Наши расширения шлют только
+  `info`/`error` (не `warning`), а `settings.json` держит
+  `warnings.anthropicExtraUsage: false` и все `notices.*: false` как
+  backstop.
 - Дисплей в `settings.json`: `fullscreenScrollbar: "always"` (чат — главная
   колонка), `terminal.clearOnShrink: true` (ghost-строки после скрытия
   панелей/оверлеев), `terminal.showTerminalProgress: true` (OSC 9;4 в табе).
@@ -361,11 +379,13 @@ tool-calls и блок становится работой; `◌ thinking · 24 
   `PI_NAME=0`, `enabled.name`, модель — `PI_NAME_MODEL`.
   Проверка рендера без TTY — `node scripts/chat-preview.mts [--ansi] [--width N]`:
   гоняет настоящий трансформер и настоящий `Markdown` из pi-tui и падает,
-  если патч фенсов перестал совпадать. Активная тема — `yugen-ash-paper`:
-  та же палитра, но `userMessageBg` = `paper` (#2C221F), т.е. панель промпта
-  больше не совпадает с `toolPendingBg` (`surface`, #1E1E1E). Вариант
-  объявлен в `VARIANTS` внутри `scripts/theme-sync.mjs`, генерируется вместе
-  с базой и проверяется `--check`. Все `themes/*.json`, включая базу, —
+  если патч фенсов перестал совпадать. Активная тема — `yugen-ash`:
+  `userMessageBg`, `customMessageBg` и `toolPendingBg`/`toolSuccessBg`/`toolErrorBg`
+  = `bg` (#151515): все панели чата (промпт, custom-блоки, tool-боксы),
+  ввод и плавающая верхняя шторка (`oc("bg")`) идут на цвет заднего фона без
+  заливки; overlay/`pi-messages` выделяют акцентом и bold без фоновой плашки,
+  тёплый вариант `-paper` удалён. Все
+  `themes/*.json`, включая базу, —
   обычные файлы из `theme-sync` (HM-симлинк в nix store убран), так что
   `node scripts/theme-sync.mjs --check` говорит `all in sync`; вернуть
   HM-управление можно, вернув `themes` в `nix/hm-module.nix`.

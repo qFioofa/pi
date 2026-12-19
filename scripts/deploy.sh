@@ -3,19 +3,18 @@ set -euo pipefail
 
 # Deploy the declarative Pi config into an agent directory.
 #
-# By default the target is ~/.pi/agent and files are symlinked from this
-# repository, mirroring nix/hm-module.nix. Runtime state (sessions, auth,
-# logs, pi-board.json, pi-board-modes/, pi-model.json, installed packages,
-# saved workflows) is left untouched.
+# Main mechanism: delete each managed entry in the target, then copy it fresh
+# from this repository (`src/agent`). Runtime state (sessions, auth, logs,
+# pi-board.json, pi-board-modes/, pi-model.json, installed packages, saved
+# workflows) is not in ITEMS and is left untouched.
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 SRC="$REPO_ROOT/src/agent"
 
 TARGET="${PI_CODING_AGENT_DIR:-${PI_AGENT_DIR:-$HOME/.pi/agent}}"
-MODE="link"
+MODE="copy"
 DRY_RUN=false
-FORCE=false
 
 ITEMS=(
   AGENTS.md
@@ -45,6 +44,11 @@ ITEMS=(
   prompts
 )
 
+WORKFLOW_ITEMS=(
+  settings.json
+  model-tiers.json
+)
+
 usage() {
   cat <<'EOF'
 Деплой персонального Pi-конфига.
@@ -52,14 +56,19 @@ usage() {
 Использование:
   scripts/deploy.sh [опции]
 
+Механизм по умолчанию — copy: управляемые файлы и каталоги удаляются в цели
+и копируются заново из src/agent. Runtime-состояние (sessions, auth, logs,
+pi-board.json, pi-board-modes/, pi-model.json, пакеты, сохранённые workflows)
+не входит в список и не трогается.
+
 Опции:
   -t, --target DIR   целевая директория (по умолчанию $PI_CODING_AGENT_DIR,
                      $PI_AGENT_DIR или ~/.pi/agent)
       --agent-dir DIR  алиас для --target
-  -l, --link         символические ссылки (по умолчанию)
-  -c, --copy         копировать файлы вместо ссылок
+  -c, --copy         удалить и скопировать файлы (по умолчанию)
+  -l, --link         удалить и создать символические ссылки вместо копий
   -n, --dry-run      показать действия, ничего не менять
-  -f, --force        заменить ссылки, которыми управляет Home Manager
+  -f, --force        принято для совместимости (copy всегда заменяет)
   -h, --help         показать это сообщение
 
 Примеры:
@@ -76,10 +85,10 @@ while [[ $# -gt 0 ]]; do
       TARGET="$2"
       shift 2
       ;;
-    -l|--link) MODE="link"; shift ;;
     -c|--copy) MODE="copy"; shift ;;
+    -l|--link) MODE="link"; shift ;;
     -n|--dry-run) DRY_RUN=true; shift ;;
-    -f|--force) FORCE=true; shift ;;
+    -f|--force) shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "error: unknown option: $1" >&2; usage >&2; exit 1 ;;
   esac
@@ -99,93 +108,45 @@ if [[ "$TARGET" == "$SRC" || "$TARGET" == "$SRC/"* ]]; then
   exit 1
 fi
 
-BACKUP_ROOT="$TARGET/.deploy-backup/$(date +%Y%m%d-%H%M%S)-$$"
 installed=0
 skipped=0
-backups=0
 
 say() {
   printf '%s\n' "$*"
 }
 
-is_hm_managed() {
-  local path="$1"
-  [[ -L "$path" ]] || return 1
-  local resolved
-  resolved="$(readlink -f -- "$path" 2>/dev/null || true)"
-  [[ "$resolved" == /nix/store/* ]]
-}
-
-backup_item() {
-  local dest="$1"
-  local rel="${2:-${dest#"$TARGET"/}}"
-  local backup="$BACKUP_ROOT/$rel"
-  say "  backup: $dest"
-  if [[ "$DRY_RUN" != true ]]; then
-    mkdir -p -- "$(dirname -- "$backup")"
-    mv -- "$dest" "$backup"
-  fi
-  backups=$((backups + 1))
-}
-
-same_link() {
-  local dest="$1"
-  local src="$2"
-  [[ -L "$dest" ]] || return 1
-  local dest_resolved src_resolved
-  dest_resolved="$(readlink -f -- "$dest" 2>/dev/null || true)"
-  src_resolved="$(readlink -f -- "$src" 2>/dev/null || true)"
-  [[ -n "$dest_resolved" && "$dest_resolved" == "$src_resolved" ]]
-}
-
-install_item() {
-  local rel="$1"
-  local src_base="${2:-$SRC}"
-  local dest_base="${3:-$TARGET}"
+deploy_item() {
+  local src_base="$1"
+  local dest_base="$2"
+  local rel="$3"
   local src="$src_base/$rel"
   local dest="$dest_base/$rel"
 
   if [[ ! -e "$src" ]]; then
-    say "skip (missing source): $rel"
+    say "  skip (missing source): $rel"
     skipped=$((skipped + 1))
     return
-  fi
-
-  if [[ "$MODE" == "link" ]] && [[ -L "$dest" ]] && same_link "$dest" "$src"; then
-    say "ok (already linked): $rel"
-    skipped=$((skipped + 1))
-    return
-  fi
-
-  if is_hm_managed "$dest" && [[ "$FORCE" != true ]]; then
-    say "warn: Home Manager manages $rel; skip (use --force to replace)"
-    skipped=$((skipped + 1))
-    return
-  fi
-
-  if [[ -e "$dest" || -L "$dest" ]]; then
-    if [[ "$dest_base" == "$TARGET" ]]; then
-      backup_item "$dest"
-    else
-      # out-of-target items (workflow home) keep a readable backup path
-      backup_item "$dest" "workflows/$rel"
-    fi
   fi
 
   if [[ "$DRY_RUN" == true ]]; then
+    say "  remove: $dest"
     if [[ "$MODE" == "copy" ]]; then
-      say "  would copy: $src -> $dest"
+      say "  copy:   $src -> $dest"
     else
-      say "  would link: $dest -> $src"
+      say "  link:   $dest -> $src"
     fi
-  else
-    mkdir -p -- "$(dirname -- "$dest")"
-    if [[ "$MODE" == "copy" ]]; then
-      cp -a -- "$src" "$dest"
-    else
-      ln -s -- "$src" "$dest"
-    fi
+    installed=$((installed + 1))
+    return
   fi
+
+  rm -rf -- "$dest"
+  mkdir -p -- "$(dirname -- "$dest")"
+  if [[ "$MODE" == "copy" ]]; then
+    cp -a -- "$src" "$dest"
+  else
+    ln -s -- "$src" "$dest"
+  fi
+  say "  $MODE: $rel"
   installed=$((installed + 1))
 }
 
@@ -199,12 +160,12 @@ fi
 say ""
 
 for rel in "${ITEMS[@]}"; do
-  install_item "$rel"
+  deploy_item "$SRC" "$TARGET" "$rel"
 done
 
 # pi-dynamic-workflows reads its home next to the agent dir (~/.pi/workflows),
 # or <agent-dir>/workflows when PI_CODING_AGENT_DIR is set. Only the
-# declarative files are linked: saved workflows, budgets journals and project
+# declarative files are deployed: saved workflows, budgets journals and project
 # run state stay writable runtime data.
 if [[ -n "${PI_CODING_AGENT_DIR:-}" ]]; then
   WORKFLOWS_TARGET="$TARGET/workflows"
@@ -212,19 +173,12 @@ else
   WORKFLOWS_TARGET="$(dirname -- "$TARGET")/workflows"
 fi
 
-for rel in settings.json model-tiers.json; do
-  install_item "$rel" "$SRC/workflows" "$WORKFLOWS_TARGET"
+for rel in "${WORKFLOW_ITEMS[@]}"; do
+  deploy_item "$SRC/workflows" "$WORKFLOWS_TARGET" "$rel"
 done
 
 say ""
-say "installed: $installed, skipped: $skipped, backups: $backups"
-if [[ "$backups" -gt 0 ]]; then
-  if [[ "$DRY_RUN" == true ]]; then
-    say "backups would be written to: $BACKUP_ROOT"
-  else
-    say "backups: $BACKUP_ROOT"
-  fi
-fi
+say "deployed: $installed, skipped: $skipped"
 
 if ! command -v pi >/dev/null 2>&1; then
   say "warn: pi not found in PATH"

@@ -128,7 +128,7 @@ export default function piSandbox(pi: ExtensionAPI) {
     handler: async (args: string, ctx: ExtensionContext) => {
       const verb = args.trim().split(/\s+/)[0];
       if (verb && verb !== "status") {
-        if (ctx.hasUI) ctx.ui.notify("usage: /sandbox [status]", "warning");
+        if (ctx.hasUI) ctx.ui.notify("usage: /sandbox [status]", "info");
         return;
       }
       const mode = profile();

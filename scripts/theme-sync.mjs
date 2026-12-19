@@ -82,14 +82,16 @@ const ROLE_MAP = {
   selectedBg: "d.color600", // pi needs a visible selection band; opencode has none
   searchMatchBg: "x.searchBg",
   searchMatchText: "t.text",
-  userMessageBg: "x.surface",
+  // All chat panels (prompt, custom blocks, tool boxes) sit on the plain
+  // background: no tinted fills, status stays in the foreground.
+  userMessageBg: "d.color700",
   userMessageText: "t.text",
-  customMessageBg: "x.customBg",
+  customMessageBg: "d.color700",
   customMessageText: "d.color300",
   customMessageLabel: "t.accent",
-  toolPendingBg: "x.surface",
-  toolSuccessBg: "t.diffAddedBg",
-  toolErrorBg: "t.diffRemovedBg",
+  toolPendingBg: "d.color700",
+  toolSuccessBg: "d.color700",
+  toolErrorBg: "d.color700",
   toolTitle: "t.text",
   toolOutput: "d.color300",
   mdHeading: "t.markdownHeading",
@@ -224,18 +226,9 @@ function buildPiTheme(oc) {
 }
 
 // ── pi-only variants ───────────────────────────────────────────────────────
-// A variant reuses a base theme and bends one role for a pi-only need. `paper`
-// gives the prompt panel its own warm tint: without it `userMessageBg` shares
-// `surface` with pending tool boxes, and a turn reads as one grey stream.
-const VARIANTS = [
-  {
-    name: "yugen-ash-paper",
-    base: "yugen-ash",
-    alias: "paper",
-    role: "userMessageBg",
-    tint: { from: "color700", toward: "rust", amount: 0.14 },
-  },
-];
+// No variants right now: the prompt panel and floating chip use the plain
+// background, so there is no warm `paper` tint to bend.
+const VARIANTS = [];
 
 function buildVariant(theme, oc, spec) {
   const variant = JSON.parse(JSON.stringify(theme));
@@ -313,6 +306,7 @@ const OC_KEYS = [
   ["muted", "muted"],
   ["dim", "dim"],
   ["border", "overlay"],
+  ["bg", "bg"],
 ];
 
 function buildPaletteModule(theme, source) {

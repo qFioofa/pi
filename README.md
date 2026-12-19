@@ -51,7 +51,6 @@ src/
     ├── skills/                # plantuml, postgres-safety, rails-gem-selection, devops-runbook, ascii-*, book-to-skill, prompt-engineering-patterns
     └── themes/                # генерируется scripts/theme-sync.mjs
         ├── yugen-ash.json      # базовая, из opencode yugen-ash
-        ├── yugen-ash-paper.json # базовая + тёплый фон промпта (активная)
         ├── yugen-ash-chroma.json
         ├── yugen-ash-frost.json
         ├── yugen-ash-glow.json
@@ -223,7 +222,7 @@ Pi работает в `fullscreen` в три колонки (rail · chat · si
 ⠋ 2.4s · Σ 12m30s <glyph>` ровно по центру chat-колонки, а не терминала
 (non-capturing overlay `top-center` + `offsetX = (rail − sidebar − agents)/2`,
 поэтому при раскрытии правой колонки agents чип сдвигается вместе с чатом;
-ширина по контенту, на surface-фоне, в рамке `╭─╮ │ ╰─╯` цветом режима — три
+ширина по контенту, на фоне терминала (без заливки), в рамке `╭─╮ │ ╰─╯` цветом режима — три
 строки, верхние строки header-карточки он накрывает). Контекст показан токенами с
 градиентом green → yellow → red: цвет меряет долю бюджета compact
 (`_shared/ctx.ts`), поэтому на окне 1M ступеньки — ≤50k green, 100k,
@@ -297,16 +296,18 @@ HTTP `initialize` на каждый url-сервер при старте и ра
 задачи (промпт → `agent_end`, акцентом пока идёт, приглушённо после).
 Над чатом — центрированная стартовая карточка: `✦ qFioofa pi ✦`, rule,
 mode-flow `[build] → [plan] → [read] → [strict]`, затем пункты `model`,
-`project`, `scope`, `keys`, `agents` друг за другом. У `context` рядом с
-процентами стоит метр бюджета `▰▰▰▱▱▱▱▱` — та же рампа, но клетками;
-раскрытый чип показывает укороченный (`▰▰▱▱▱`).
+`project`, `scope`, `keys` друг за другом. Строка `agents`
+(`/parallel · /workflows · /orchestrate`) убрана: она дублировала палитру
+команд. У `context` рядом с процентами стоит метр бюджета
+`▰▰▰▱▱▱▱▱` — та же рампа, но клетками; раскрытый чип показывает
+укороченный (`▰▰▱▱▱`).
 Ввод оформлен как в opencode: округлённая рамка `╭─ <mode> ─…─╮` с
-подписью режима, `│ ❯ текст` и нижней линией `╰─…─╯`. Цвет рамки и
-background берутся из текущего MODE (tint цвета режима поверх surface),
-поэтому `tab`/`/mode` перекрашивают и ввод; история, autocomplete,
+подписью режима, `│ ❯ текст` и нижней линией `╰─…─╯`. Фон ввода — общий
+фон терминала (без заливки), цвет рамки и промпта берутся из текущего MODE,
+поэтому `tab`/`/mode` перекрашивают ввод; история, autocomplete,
 submit и мышь сохранены. Плавающие окна `/mode`, `/graph`, `/ask`,
 `/trim`, `/quick`, `/parallel` — в crimson-рамке, варианты ответов по
-центру и с подсветкой. Футер убран.
+центру, выбранный пункт — акцентом и bold (без фоновой плашки). Футер убран.
 
 ### Настройки дисплея
 
@@ -317,6 +318,16 @@ submit и мышь сохранены. Плавающие окна `/mode`, `/gr
 | `fullscreenScrollbar` | `always` | чат — главная колонка, тень скроллбара видна всегда |
 | `terminal.clearOnShrink` | `true` | не оставляет ghost-строк после скрытия rail/sidebar/оверлея |
 | `terminal.showTerminalProgress` | `true` | OSC 9;4 в табе терминала: ход виден на свёрнутом окне |
+| `warnings.anthropicExtraUsage` | `false` | не печатать предупреждение об Anthropic-подписке |
+| `notices.*` | `false` | не печатать cache-miss/cache-warming/compaction-cost/reasoning-drop уведомления |
+
+Главный экран не показывает предупреждений вообще: `_shared/main-screen.ts`
+патчит прототип `InteractiveMode` (пакет экспортирует его, alias загрузчика
+указывает на тот же класс, что у живого TUI): `showWarning`, trust-баннер,
+версия/пакеты, compaction/cache/reasoning notices и диагностика
+`showLoadedResources` при скрытом listing не рисуются; `showError` остаётся.
+Наши расширения шлют только `info`/`error` — уровень `warning` в `notify`
+больше не используется.
 
 Диалоги `/mode`, `/ask`, `/quick`, `/parallel`, `/messages`, категории и
 `selectOverlay` передают в `ctx.ui.custom` `blocked: { kind: "question" }`,
@@ -357,9 +368,13 @@ queued или завершённые не более 5 минут назад) и
 тип и статус со спиннером, `N turns`, токены, `ctx%` (цвет: ≥70% yellow,
 ≥85% red), `↻N` компакций и описание; `ctx%`/turns/стоимость
 подтягиваются из живого record (`Symbol.for("pi-subagents:manager")`),
-лоскут рабочих events — из `subagents:*`. Вложенные агенты идут с отступом
-и `parentAgentId`. `/agent` или leader `i g` открывают список и полную
-карточку выбранного (`/agent` не спорит с `/agents` самого пакета).
+лоскут рабочих events — из `subagents:*`. Каждое событие сразу тянет
+record (`getSessionStats`) и перерисовывает колонку без ожидания
+`AGENT_DETAIL_MS`, а `subagents:usage` суммируется как дельта сообщения
+(input+output+cacheWrite, без cacheRead; turn +1), поэтому синхронизация не
+отстаёт. Вложенные агенты идут с отступом и `parentAgentId`. `/agent` или
+leader `i g` открывают список и полную карточку выбранного (`/agent` не
+спорит с `/agents` самого пакета).
 
 Состояние панели (тумблеры фич, `baseTools`) хранится в
 `~/.pi/agent/pi-board.json` (writable, не в git); режим сессии — отдельно,
@@ -512,7 +527,7 @@ Manager.
 | `src/agent/workflows/model-tiers.json` | `small` → `omniroute/auto/best-fast:low`, `medium` → `auto/best-coding:medium`, `big` → `auto/best-reasoning:high` |
 
 Файлы read-only при Home Manager (симлинк в `/nix/store`): меняйте их в
-репозитории и делайте `home-manager switch`/`./scripts/deploy.sh --force`.
+репозитории и делайте `home-manager switch` или `./scripts/deploy.sh`.
 `/workflows-trigger`/`/effort` тогда действуют только в текущей сессии
 (пакет сам сообщает, что сохранить не смог); `/workflows-models` пишет
 `model-tiers.json` — правьте файл в репозитории. Runtime (runs, журналы,
@@ -635,18 +650,21 @@ nix run github:earendil-works/pi/stable
 ```
 
 По умолчанию цель — `~/.pi/agent` (или `$PI_CODING_AGENT_DIR`,
-`$PI_AGENT_DIR`). Файлы и каталоги символически линкуются из репозитория,
-runtime-состояние (`sessions/`, `auth.json`, `pi-board.json`, пакеты) не
-трогается.
+`$PI_AGENT_DIR`). Основной механизм — **copy**: каждый путь из `ITEMS`
+(файлы и каталоги конфига, включая HM-симлинки) удаляется в цели и
+копируется заново из `src/agent`; `workflows/{settings,model-tiers}.json`
+так же раскладываются в `~/.pi/workflows/`. Runtime-состояние (`sessions/`,
+`auth.json`, `pi-board.json`, `pi-board-modes/`, `pi-model.json`, пакеты,
+сохранённые workflows) не входит в список и не трогается.
 
 ```bash
 ./scripts/deploy.sh --target /tmp/pi-agent --dry-run
-./scripts/deploy.sh --copy          # копии вместо симлинков
-./scripts/deploy.sh --force         # заменить HM-ссылки
+./scripts/deploy.sh --link          # символические ссылки вместо копий
 ```
 
-Существующие файлы уходят в `<target>/.deploy-backup/<timestamp>/`.
-HM-ссылки в `/nix/store` по умолчанию пропускаются с предупреждением.
+Старый флаг `--force` принимается для совместимости: copy и так заменяет
+управляемые пути. HM-ссылки в `/nix/store` заменяются копиями без отдельного
+предупреждения.
 
 Скрипт только раскладывает файлы; переменные окружения он не ставит. Без
 Home Manager добавьте в профиль `export PI_SKIP_VERSION_CHECK=1`, иначе Pi
@@ -782,8 +800,7 @@ node scripts/theme-sync.mjs --check    # проверить, что файлы �
 
 | Тема | Чем отличается |
 |---|---|
-| `yugen-ash` | базовая: crimson-заголовки, sage-код |
-| `yugen-ash-paper` | базовая + `paper` (#2C221F) на `userMessageBg`: панель промпта не сливается с tool-боксом (`surface`) и custom-блоками (`customBg`) |
+| `yugen-ash` | базовая: crimson-заголовки, sage-код; все панели чата (`userMessageBg`, `customMessageBg`, `tool*Bg`) = `bg`, без заливок |
 | `yugen-ash-chroma` | сейчас байт-в-байт равна базовой (заготовка в opencode) |
 | `yugen-ash-frost` | холодная: `tide`/`frost` вместо crimson/rust |
 | `yugen-ash-glow` | акцентная: `primary`/`amber` в заголовках |
@@ -792,8 +809,10 @@ node scripts/theme-sync.mjs --check    # проверить, что файлы �
 Активная тема — поле `theme` в `settings.json` (или `/settings` → Theme).
 Роли, у которых в opencode нет пары, выводятся из его же палитры:
 `surface` — 33 % от `color700` к `color600`, `customBg`/`searchBg` — 18 %
-`violet`/`gold` поверх фона, `paper` — 14 % `rust` поверх фона (только в
-варианте `-paper`, объявлен в `VARIANTS` скрипта).
+`violet`/`gold` поверх фона. `userMessageBg`, `customMessageBg`, `toolPendingBg`,
+`toolSuccessBg`, `toolErrorBg` и фон верхней шторки — сам `bg` (#151515), без
+тонированной заливки; в `pi-board`/`pi-messages`/overlay нет фоновых плашек
+(выделение — акцентом и bold), у `mode`-чипа цвет режима только в тексте.
 
 Та же палитра кормит диаграммы: `scripts/theme-sync.mjs` пишет
 `docs/panels/palette.puml`, который подключает `docs/panels/theme.puml`.

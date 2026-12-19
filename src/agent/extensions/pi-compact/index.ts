@@ -85,7 +85,7 @@ export default function (pi: ExtensionAPI) {
     if (cap != null && tokens > cap) {
       if (capped) return;
       capped = true;
-      if (ctx.hasUI) ctx.ui.notify(`ctx ${formatK(tokens)} > ${formatK(cap)} — stopping agent`, "warning");
+      if (ctx.hasUI) ctx.ui.notify(`ctx ${formatK(tokens)} > ${formatK(cap)} — stopping agent`, "info");
       ctx.abort();
       return;
     }

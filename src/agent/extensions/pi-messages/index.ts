@@ -14,7 +14,8 @@ import {
   visibleWidth,
   type TUI,
 } from "@earendil-works/pi-tui";
-import { CRIMSON, G, INK, accent, tag } from "../_shared/glyphs.ts";
+import { CRIMSON, G, accent, tag } from "../_shared/glyphs.ts";
+import { oc } from "../_shared/opencode.ts";
 import { cardLines } from "../_shared/overlay.ts";
 import { registerLeader } from "../_shared/leader.ts";
 
@@ -249,7 +250,7 @@ function listRow(
   );
   const plain = padLine(`${head}${preview}`, width);
   if (selected) {
-    return theme.style(plain, { fg: INK, bg: CRIMSON, bold: true });
+    return theme.style(plain, { fg: oc("accent"), bold: true });
   }
   const styledHead = ` ${theme.fg("dim", number)} ${
     message.role === "user" ? theme.style(role, { fg: CRIMSON }) : theme.fg("success", role)
@@ -271,7 +272,7 @@ async function openMessages(
   initialFilter: Filter,
 ): Promise<PickerResult | undefined> {
   if (!ctx.hasUI || ctx.mode !== "tui") {
-    ctx.ui.notify("messages: the window needs TUI mode", "warning");
+    ctx.ui.notify("messages: the window needs TUI mode", "info");
     return undefined;
   }
 
@@ -560,7 +561,7 @@ async function openMessages(
     if (!jumpToMessage(tuiRef, picked.message)) {
       ctx.ui.notify(
         "messages: could not locate that message in the transcript (fullscreen mode required)",
-        "warning",
+        "info",
       );
     }
     return undefined;

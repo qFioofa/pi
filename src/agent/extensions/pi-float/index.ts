@@ -481,11 +481,11 @@ async function handoff(run: Omit<WindowRun, "session" | "cols" | "rows">): Promi
 
 async function openApp(ctx: ExtensionContext, app: FloatApp, target?: string): Promise<void> {
   if (DISABLED) {
-    ctx.ui.notify("pi-float is disabled (PI_FLOAT=0)", "warning");
+    ctx.ui.notify("pi-float is disabled (PI_FLOAT=0)", "info");
     return;
   }
   if (ctx.mode !== "tui" || !ctx.hasUI) {
-    ctx.ui.notify(`pi-float needs the TUI; run ${app.binary} in a terminal instead`, "warning");
+    ctx.ui.notify(`pi-float needs the TUI; run ${app.binary} in a terminal instead`, "info");
     return;
   }
 
@@ -508,7 +508,7 @@ async function openApp(ctx: ExtensionContext, app: FloatApp, target?: string): P
       !tmux
         ? `${app.title}: tmux not found — opening in the terminal (install pkgs.tmux for a window)`
         : `${app.title}: terminal too small for a window — opening in the terminal`,
-      "warning",
+      "info",
     );
     await ctx.ui.custom<void>((tui, _theme, _keybindings, done) => {
       void (async () => {

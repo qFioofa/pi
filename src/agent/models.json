@@ -64,6 +64,13 @@
           "maxTokens": 32768
         },
         {
+          "id": "llamacpp/Qwen3_5-2B-Q4_K_M",
+          "name": "Jan local · Qwen3.5-2B",
+          "reasoning": true,
+          "contextWindow": 262144,
+          "maxTokens": 4096
+        },
+        {
           "id": "opencode-go/glm-5.2",
           "name": "Built-in GLM-5.2",
           "reasoning": true,

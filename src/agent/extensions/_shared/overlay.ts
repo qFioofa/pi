@@ -1,6 +1,7 @@
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { Key, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { CRIMSON, G, INK, accent, cursorMark } from "./glyphs.ts";
+import { CRIMSON, G, accent, cursorMark } from "./glyphs.ts";
+import { oc } from "./opencode.ts";
 
 export interface CardOptions {
   padY?: boolean;
@@ -72,7 +73,7 @@ export async function selectOverlay(
           const selected = index === cursor;
           const marker = cursorMark(theme, selected);
           const label = selected
-            ? theme.style(option, { fg: INK, bg: CRIMSON, bold: true })
+            ? theme.style(option, { fg: oc("accent"), bold: true })
             : theme.fg("text", option);
           lines.push(`${marker}${label}`);
         });

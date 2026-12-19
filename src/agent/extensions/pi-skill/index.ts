@@ -120,7 +120,7 @@ export default function piSkill(pi: ExtensionAPI) {
         names.length > 0
           ? `unknown skill "${raw.trim()}" — ${names.join(", ")}`
           : "no skills discovered in this session",
-        "warning",
+        "info",
       );
     }
     return found;
@@ -129,7 +129,7 @@ export default function piSkill(pi: ExtensionAPI) {
   async function pick(ctx: ExtensionContext): Promise<void> {
     const skills = skillList(pi);
     if (skills.length === 0) {
-      ctx.ui.notify("no skills discovered in this session", "warning");
+      ctx.ui.notify("no skills discovered in this session", "info");
       return;
     }
     const options = skills.map((skill) =>

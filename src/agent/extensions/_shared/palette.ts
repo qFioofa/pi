@@ -22,6 +22,7 @@ export const OC = {
   muted: "#A9A9A9",
   dim: "#696969",
   border: "#505050",
+  bg: "#151515",
 } as const;
 
 export type OcColor = keyof typeof OC;

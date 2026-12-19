@@ -1,12 +1,21 @@
 {
   "$schema": "https://pi.dev/schemas/settings.schema.json",
-  "theme": "yugen-ash-paper",
+  "theme": "yugen-ash",
   "tuiMode": "fullscreen",
   "quietStartup": "header",
   "fullscreenScrollbar": "always",
   "terminal": {
     "clearOnShrink": true,
     "showTerminalProgress": true
+  },
+  "warnings": {
+    "anthropicExtraUsage": false
+  },
+  "notices": {
+    "cacheMisses": false,
+    "cacheWarming": false,
+    "compactionCosts": false,
+    "reasoningDrops": false
   },
   "compaction": {
     "enabled": true,
