@@ -28,14 +28,14 @@ src/
     │   ├── _shared/sandbox.ts # граница записи: пути + эвристики команд
     │   ├── _shared/float.ts   # окно lazygit/nvim: бинарники, геометрия, tmux-argv
     │   ├── _shared/keys.ts    # ctrl+k/j → стрелки (в плавающем окне выключено)
-    │   ├── _shared/ctx.ts     # бюджет 300k: compactAt, ctxTone, ctxShare, ctxMeter
+    │   ├── _shared/ctx.ts     # бюджет 300k: compactAt, contextUsage, ctxTone, ctxShare, ctxMeter
     │   ├── _shared/markdown.ts # fences → hairline, h3+ → h2 (рендер чата)
     │   ├── _shared/palette.ts # сгенерирован theme-sync: OC для rail/chips/чата
     │   ├── pi-board/index.ts  # /quick, /mode, панели, plantuml
     │   ├── pi-messages/index.ts # /messages: мои промпты + финальные ответы
     │   ├── pi-model/index.ts  # запоминает выбранную модель между сессиями
     │   ├── pi-continue/index.ts # /continue, /cont без пересказа контекста
-    │   ├── pi-compact/index.ts  # auto-compact на 300k (или 60% окна)
+    │   ├── pi-compact/index.ts  # auto-compact на 300k (или 60% окна), потолок сабагента
     │   ├── pi-name/index.ts   # автоимя сессии по первому промпту (best-fast)
     │   ├── pi-history/index.ts # /history: нативный пикер /resume
     │   ├── pi-skill/index.ts  # skill-чип над вводом вместо автоотправки
@@ -62,6 +62,7 @@ scripts/
 ├── models-sync.mjs            # opencode.jsonc + OmniRoute /v1/models → src/agent/models.json
 ├── lsp-sync.mjs               # встроенный каталог pi-lsp → src/agent/pi-lsp.json
 ├── skill-chip.mts             # инварианты skill-чипа (перехват /skill:)
+├── compact-check.mts         # инварианты contextUsage и auto-compact (не абортит турн)
 ├── chat-preview.mts           # рендер сэмпл-транскрипта без TTY (fences, карточка, тулы)
 ├── agents-preview.mts         # правая колонка agents: превью + инварианты (turns/ctx%/↻)
 ├── sandbox-check.mts          # инварианты границы записи (/tmp/pi)
@@ -229,7 +230,15 @@ Pi работает в `fullscreen` в три колонки (rail · chat · si
 150k yellow, 200k, ≥250k red, а на маленьком окне сжимаются вместе с ним.
 Бюджет — `compactAt(window)` = `min(300k, 60% окна)`, на нём же срабатывает
 `pi-compact`, поэтому раскрытые детали читаются как `92k/300k 31%`:
-100% = сработал compact. Тот же `pi-compact` грузится и в дочерних сессиях
+100% = сработал compact. Токены читаются через `contextUsage(ctx)`: сразу после
+сжатия ядро отдаёт `tokens: null`, пока не придёт ответ модели, и на это окно
+берётся оценка по проекции — поэтому `n/a` после compact не появляется (раньше
+висело целый ход). Сам `pi-compact` на `turn_end` не сжимает: `ctx.compact()` —
+ручная точка входа, она начинается с `abort()` и не продолжает прерванный турн
+(сжатие из `turn_end` останавливало работу посреди задачи). Внутри прогона
+порог держит ядро, а `pi-compact` добирает бюджет на `agent_settled`, когда
+сессия уже idle; тумблер `auto-compact 300k` отменяет и пороговое сжатие ядра.
+Тот же `pi-compact` грузится и в дочерних сессиях
 субагентов: компакция там на том же бюджете, а жёсткий потолок
 `maxTokens` из `subagents.json` (400k по умолчанию, не выше 90% окна)
 обрывает агента, если бюджет не удержал.

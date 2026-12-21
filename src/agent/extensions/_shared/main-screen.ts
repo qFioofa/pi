@@ -7,11 +7,17 @@
  * screen at all. The handlers live on `InteractiveMode`, which the package
  * exports, and the extension loader aliases the package to the same module the
  * running TUI uses, so patching the prototype reaches the live instance.
+ *
+ * One status line is silenced too: `Auto-compaction cancelled`, which core
+ * prints every time pi-compact blocks a threshold compaction while the
+ * `auto-compact 300k` toggle is off.
  */
 import { InteractiveMode } from "@earendil-works/pi-coding-agent";
+import { featureEnabled, loadState } from "./features.ts";
 
 interface QuietProto {
   showWarning?: (message: string) => void;
+  showStatus?: (message: string) => void;
   renderProjectTrustWarningIfNeeded?: () => void;
   showNewVersionNotification?: (release: unknown) => void;
   showPackageUpdateNotification?: (packages: string[]) => void;
@@ -57,6 +63,21 @@ export function installQuietMainScreen(): void {
       // With the listing hidden, that is the only thing left to draw.
       if (!options?.force && !this.shouldShowStartupDetails?.()) return;
       return showLoaded.call(this, options);
+    };
+  }
+
+  // With `auto-compact 300k` off, pi-compact cancels Pi's threshold compaction
+  // on every turn past the budget, and core narrates each cancel with this
+  // status line — an off switch must not paint one line per turn. When the
+  // feature is on, that cancel cannot happen (nor can Escape abort an auto
+  // compaction), so nothing genuine is hidden.
+  const showStatus = proto.showStatus;
+  if (typeof showStatus === "function") {
+    proto.showStatus = function (this: QuietProto, message: string) {
+      if (message === "Auto-compaction cancelled" && !featureEnabled(loadState(), "compact")) {
+        return;
+      }
+      return showStatus.call(this, message);
     };
   }
 }

@@ -3,9 +3,19 @@
  *
  * Pi's own threshold comes from `compaction.reserveTokens` in settings.json,
  * which is a fixed number and cannot be 300k for every context window. This
- * guard measures the real usage after every turn and compacts at
- * `compactAt(window)` — 300k, or 60% of a smaller window — so the ramp on the
- * board and the compaction point are the same number.
+ * guard keeps the board and the subagent ceiling on `compactAt(window)` — 300k,
+ * or 60% of a smaller window.
+ *
+ * Compaction is *not* started from `turn_end`: `ctx.compact()` is the manual
+ * entry point, it begins with `abort()` and never retries the interrupted
+ * turn, so calling it inside a running agent killed the task mid-flight. Pi
+ * core already compacts at threshold inside a run (before the next assistant
+ * response), without aborting; this extension only covers the settled case,
+ * where the run is over and a model whose `reserveTokens` sits above our budget
+ * would otherwise keep a larger context than the ramp shows. The board toggle
+ * `auto-compact 300k` also has to silence core's own threshold compaction,
+ * which is why `session_before_compact` cancels `reason: "threshold"` when the
+ * feature is off (`/compact` and overflow recovery stay available).
  *
  * The extension also loads inside subagent sessions (pi-subagents inherits the
  * discovered extensions), so the same budget applies there. Above it a child
@@ -62,65 +72,86 @@ function subagentCap(ctx: ExtensionContext, contextWindow: number): number | nul
 }
 
 export default function (pi: ExtensionAPI) {
-  /** A compaction is running; `turn_end` keeps firing while it streams. */
+  /** Our own compaction is streaming; `agent_settled` must not stack another. */
   let inFlight = false;
-  /** Cleared by any compaction; re-armed once usage drops back below the limit. */
-  let armed = true;
-  /** Token count of the last failed attempt, so we do not retry every turn. */
+  /** Token count of the last failed attempt, so we do not retry on the same size. */
   let blockedAt: number | null = null;
   /** The subagent ceiling already fired; one abort per session is enough. */
   let capped = false;
 
-  const check = (ctx: ExtensionContext): void => {
-    if (inFlight) return;
-    if (!featureEnabled(loadState(), "compact")) return;
+  const autoCompactEnabled = (): boolean => featureEnabled(loadState(), "compact");
+
+  /**
+   * Subagent ceiling. The child has no human to notice a runaway context, so a
+   * run this far past the budget is aborted instead of compacted. Not gated by
+   * the auto-compact toggle: `maxTokens` is its own limit.
+   */
+  const guardCeiling = (ctx: ExtensionContext): void => {
+    if (capped) return;
     const usage = ctx.getContextUsage();
     const tokens = usage?.tokens ?? null;
     if (usage == null || tokens == null) return;
-
-    // The ceiling is checked before compaction: a run this far past the budget
-    // is not going to be saved by another summary, and aborting keeps the
-    // cost bounded. `compactAt` sat ~100k below it, so it already had a turn.
     const cap = subagentCap(ctx, usage.contextWindow);
-    if (cap != null && tokens > cap) {
-      if (capped) return;
-      capped = true;
-      if (ctx.hasUI) ctx.ui.notify(`ctx ${formatK(tokens)} > ${formatK(cap)} — stopping agent`, "info");
-      ctx.abort();
-      return;
-    }
+    if (cap == null || tokens <= cap) return;
+    capped = true;
+    if (ctx.hasUI) ctx.ui.notify(`ctx ${formatK(tokens)} > ${formatK(cap)} — stopping agent`, "info");
+    ctx.abort();
+  };
 
+  /**
+   * Compact once the run has fully settled: nothing is streaming, so the
+   * `abort()` inside `ctx.compact()` cannot cut a task short. Core's own
+   * threshold compaction already ran (before the next assistant response and
+   * after `agent_end`), so this only fires when our budget is tighter than the
+   * model's `reserveTokens` — and after a compaction `tokens` is null, which
+   * keeps it from running twice on the same context.
+   */
+  const compactWhenSettled = (ctx: ExtensionContext): void => {
+    if (inFlight || !autoCompactEnabled()) return;
+    if (!ctx.isIdle()) return;
+    const usage = ctx.getContextUsage();
+    const tokens = usage?.tokens ?? null;
+    if (usage == null || tokens == null) return;
     const limit = compactAt(usage.contextWindow);
     if (tokens <= limit) {
-      // Back below the budget: the next crossing may compact again.
-      armed = true;
       blockedAt = null;
       return;
     }
-    // A compaction (ours, Pi core's or `/compact`) just ran and the usage
-    // estimate has not caught up yet — compacting again would be wasted work.
-    if (!armed) return;
     if (blockedAt != null && tokens < blockedAt + RETRY_TOKENS) return;
 
     inFlight = true;
-    armed = false;
     if (ctx.hasUI) ctx.ui.notify(`ctx ${formatK(tokens)} > ${formatK(limit)} — compacting`, "info");
     ctx.compact({
       onComplete: () => {
         inFlight = false;
+        blockedAt = null;
       },
       onError: (error) => {
         inFlight = false;
-        armed = true;
         blockedAt = tokens;
         if (ctx.hasUI) ctx.ui.notify(`compact failed: ${error.message}`, "error");
       },
     });
   };
 
-  // Turns are where the projection grows; `session_compact` clears the guard so
-  // a compaction started by Pi core (or by hand) never blocks the next check.
-  pi.on("turn_end", (_event, ctx) => check(ctx));
+  pi.on("turn_end", (_event, ctx) => guardCeiling(ctx));
+  pi.on("agent_settled", (_event, ctx) => {
+    // Let the settle tail run first: messages queued while settling start a new
+    // run there, and compaction must never race a freshly started agent.
+    setTimeout(() => compactWhenSettled(ctx), 0);
+  });
+
+  // The board toggle means "no automatic compaction", so Pi core's threshold
+  // compaction stands down when it is off. Manual `/compact` and overflow
+  // recovery are the user's escapes and stay untouched.
+  pi.on("session_before_compact", (event) => {
+    if (event.reason !== "threshold") return;
+    if (autoCompactEnabled()) return;
+    return { cancel: true };
+  });
+
+  // A compaction started by Pi core (or by hand) is done streaming; clearing
+  // the flags here keeps our own guard from waiting on it.
   pi.on("session_compact", () => {
     inFlight = false;
   });

@@ -1,3 +1,4 @@
+import { estimateTokens } from "@earendil-works/pi-coding-agent";
 import { mixColors, type Color } from "@earendil-works/pi-tui";
 import { glyph } from "./glyphs.ts";
 import { oc, type OcColor } from "./opencode.ts";
@@ -17,6 +18,56 @@ const CTX_WINDOW_SHARE = 0.6;
 export interface ContextUsageLike {
   tokens: number | null;
   contextWindow: number;
+}
+
+/** Structural subset of the extension context the usage resolver needs. */
+export interface ContextUsageSource {
+  getContextUsage?: () => ContextUsageLike | undefined;
+  sessionManager?: {
+    buildSessionProjection?: () => { messages: readonly ContextMessageLike[] };
+  };
+}
+
+/** Structural subset of a projected message, enough for the token estimate. */
+export type ContextMessageLike = Parameters<typeof estimateTokens>[0];
+
+/**
+ * Tokens of the projected context, estimated the way core does when it has no
+ * usable provider usage: the current system message plus every other message.
+ */
+function projectedTokens(source: ContextUsageSource): number | null {
+  try {
+    const messages = source.sessionManager?.buildSessionProjection?.().messages;
+    if (!messages) return null;
+    let system: ContextMessageLike | undefined;
+    for (const message of messages) {
+      if (message?.role === "system") system = message;
+    }
+    let tokens = system ? estimateTokens(system) : 0;
+    for (const message of messages) {
+      if (message && message.role !== "system") tokens += estimateTokens(message);
+    }
+    return tokens;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Context usage that survives a compaction. Core reports `tokens: null` from a
+ * compaction until the next LLM response, because its last provider usage
+ * describes the pre-compaction context — printing `n/a` for a whole turn. Fall
+ * back to the projected-context estimate for that window, so the chip, the
+ * sidebar and the header keep showing the current context.
+ */
+export function contextUsage(
+  source?: ContextUsageSource | null,
+): ContextUsageLike | undefined {
+  const usage = source?.getContextUsage?.();
+  if (!usage) return undefined;
+  if (usage.tokens != null && Number.isFinite(usage.tokens)) return usage;
+  const tokens = source ? projectedTokens(source) : null;
+  return tokens == null ? usage : { ...usage, tokens };
 }
 
 /**

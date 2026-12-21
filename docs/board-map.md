@@ -180,10 +180,12 @@ src/agent/extensions/pi-board/
 
 Функции:
 
-- **Статус-сегменты**: токены (`ctx.getContextUsage()`, тон — `ctxTone` из
-  `_shared/ctx.ts`: доля бюджета compact, green ≤50k → yellow 150k →
+- **Статус-сегменты**: токены (`contextUsage(ctx)` из `_shared/ctx.ts` —
+  обёртка над `ctx.getContextUsage()` с оценкой по проекции, пока после
+  compact ядро отдаёт `tokens: null`; тон — `ctxTone`: доля бюджета compact,
+  green ≤50k → yellow 150k →
   red ≥250k при окне 1M), `compactAt(window)` = `min(300k, 60% окна)` —
-  от него же срабатывает `pi-compact`, стоимость по модели,
+  от него же считает `pi-compact`, стоимость по модели,
   время, CPU (`/proc/loadavg`), MCP-здоровье (`pi.getMcpServers()`),
   бейдж `config` / `project` по `pi.getSettings()` и project trust.
 - **`/board`**: краткая сводка карты и ссылка на `docs/board-map.md`.

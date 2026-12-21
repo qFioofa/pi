@@ -64,7 +64,7 @@ import {
   type OcColor,
 } from "../_shared/opencode.ts";
 import { cardLines, selectOverlay } from "../_shared/overlay.ts";
-import { compactAt, ctxMeter, ctxShare, ctxTone } from "../_shared/ctx.ts";
+import { compactAt, contextUsage, ctxMeter, ctxShare, ctxTone } from "../_shared/ctx.ts";
 import { catFrameRich, type CatTone } from "../_shared/cat.ts";
 import { bindLeader, openLeader, registerLeader } from "../_shared/leader.ts";
 import { installQuietMainScreen } from "../_shared/main-screen.ts";
@@ -1093,7 +1093,7 @@ export default function piBoard(pi: ExtensionAPI) {
 
     // Context tokens always live on the chip: the rail/sidebar hide on narrow
     // terminals, and `context` only toggles the header/sidebar segments.
-    const usage = ctx?.getContextUsage?.();
+    const usage = contextUsage(ctx);
     if (usage?.tokens != null) {
       const tone = ctxTone(usage);
       const mark = G.context || "◔";
@@ -1358,7 +1358,7 @@ export default function piBoard(pi: ExtensionAPI) {
     const cell = Math.max(1, inner - 1);
 
     const run = runState(ctx);
-    const usage = ctx.getContextUsage();
+    const usage = contextUsage(ctx);
     const pct = ctxShare(usage);
     const used =
       usage?.tokens == null
@@ -2250,7 +2250,7 @@ export default function piBoard(pi: ExtensionAPI) {
         fg: oc("muted"),
       })} ${value}`;
 
-    const usage = ctx.getContextUsage?.();
+    const usage = contextUsage(ctx);
     const pct = ctxShare(usage);
     const used =
       usage?.tokens == null

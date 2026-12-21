@@ -314,12 +314,23 @@
 - Контекст и стоимость: `/context`, `/usage`; статус — в `usage`-секции
   sidebar, футера больше нет. Бюджет контекста — `_shared/ctx.ts`:
   `CTX_COMPACT_AT = 300k`, `compactAt(window)` = `min(300k, 60% окна)`,
-  и от него же считают цвет и процент `ctxTone`/`ctxShare`. Сжимает
-  `extensions/pi-compact`: на `turn_end` смотрит `getContextUsage()` и
-  зовёт `ctx.compact()`, когда токены выше `compactAt` (флаг `armed` не даёт
-  сжаться дважды подряд, `blockedAt` — повторить после ошибки только с +10k);
-  выключатель — тумблер `auto-compact 300k` в категории `context`
-  (`compact` в `pi-board.json`). `settings.json` держит `modelOverrides`
+  и от него же считают цвет и процент `ctxTone`/`ctxShare`. Токены читаются
+  через `contextUsage(ctx)`, а не сырой `getContextUsage()`: после сжатия Pi
+  до следующего ответа модели отдаёт `tokens: null` (последний usage описывает
+  уже докомпакционный контекст), и борд показывал `n/a` целый ход — теперь на
+  это окно берётся оценка по проекции (`estimateTokens` по сообщениям, как в
+  ядре), так что чип, sidebar и header видят токены сразу после compact.
+  Сжимает `extensions/pi-compact`: на `turn_end` он НЕ зовёт `ctx.compact()` —
+  это ручная точка входа, она начинается с `abort()` и не продолжают
+  прерванный турн, поэтому сжатие из `turn_end` останавливало работу агента
+  посреди задачи. Внутри прогона порог держит ядро (сжатие в
+  `prepareNextTurn`/`prepareRequest`, без abort), а `pi-compact` добирает
+  бюджет на `agent_settled`, когда сессия уже idle (`blockedAt` — повтор
+  после ошибки только с +10k); выключатель — тумблер `auto-compact 300k` в
+  категории `context` (`compact` в `pi-board.json`): он же отменяет пороговое
+  сжатие ядра через `session_before_compact` (`reason: "threshold"`) и глушит
+  статус `Auto-compaction cancelled` в `_shared/main-screen.ts`, а `/compact`
+  и overflow-recovery остаются. `settings.json` держит `modelOverrides`
   на каждый `omniroute/auto/*` как статичный backstop (`reserveTokens` =
   `contextWindow - 300000`), а обычный `reserveTokens` не задан —
   незнакомая модель с маленьким окном не будет сжиматься каждый ход.
@@ -327,9 +338,11 @@
   наследует extensions) тот же `pi-compact` компактит на том же бюджете и,
   кроме того, обрывает агента, когда контекст выше `maxTokens` из
   `subagents.json` (по умолчанию 400k, не больше 90% окна модели): у main
-  есть человек, у сабагента — потолок. Порог читается на каждом `turn_end`
+  есть человек, у сабагента — потолок (тумблером auto-compact он не
+  выключается). Порог читается на каждом `turn_end`
   из того же файла, что пишет `/agents → Settings` (незнакомый ключ он
   сохраняет), поэтому `maxTokens` живёт рядом с `widget`/`agentMentions`.
+  Инварианты — `node scripts/compact-check.mts`.
 - Чат размечен по ролям и статусу (`extensions/pi-chat`): у каждого блока
   одна строка-тег, а всё, что не ответ, уезжает в приглушённую полосу
   (`mdQuote` + спина `│`). `▌ you · 03 · 14:22` инлайн-кодом (sage) в панели
