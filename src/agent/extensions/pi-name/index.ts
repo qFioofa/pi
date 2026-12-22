@@ -146,12 +146,17 @@ export default function piName(pi: ExtensionAPI) {
       // provider down, timeout, or no credentials: the heuristic still works
     }
     if (!title) title = clean(heuristic(prompt));
-    if (!title || manual || pi.getSessionName()) {
-      naming = false;
-      return;
+    try {
+      if (!title || manual || pi.getSessionName()) {
+        naming = false;
+        return;
+      }
+      lastSet = title;
+      pi.setSessionName(title);
+    } catch {
+      // Session was replaced or torn down while summarise() was in flight
+      // (e.g. `pi -p --no-session`): the ctx is stale, nothing to name.
     }
-    lastSet = title;
-    pi.setSessionName(title);
     naming = false;
   }
 
