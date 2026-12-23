@@ -25,6 +25,7 @@ ITEMS=(
   themes
   extensions/_shared
   extensions/pi-chat
+  extensions/pi-copy
   extensions/pi-board
   extensions/pi-trim
   extensions/pi-messages

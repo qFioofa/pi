@@ -43,6 +43,8 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { glyph } from "../_shared/glyphs.ts";
 import { demoteHeadings, installHairlineFences } from "../_shared/markdown.ts";
+import { copyToken, skipInlineCopy } from "../_shared/copy.ts";
+import { installSelectionIsolation } from "../_shared/selection.ts";
 
 /** Mirrors themes/yugen-ash.json vars, so chat glyphs and the panels agree. */
 const HUE = {
@@ -535,6 +537,7 @@ function resultComponent(
 /* --------------------------------------------------------------- extension */
 
 export default function piChat(pi: ExtensionAPI) {
+  installSelectionIsolation();
   let tagsOn = flag("chat", true);
   let dimOn = flag("chat-dim", true);
   let toolsOn = flag("chat-tools", true);
@@ -730,22 +733,32 @@ export default function piChat(pi: ExtensionAPI) {
       if (!tagsOn || !markdown.trim()) return markdown;
       const meta = context as unknown as TransformerContext;
       // Pi prints `### ` for h3+ and this is the only pass that sees the source.
+      const source = markdown;
+      const copy = () => copyToken(source, "message");
+      const copySuffix = () => (meta.isStreaming ? "" : ` ${copy()}`);
+      // Reserve room for the copy button so a full-width tag never wraps it
+      // onto an orphan line.
+      const tagWidth =
+        meta.availableWidth === undefined ? undefined : Math.max(1, meta.availableWidth - 2);
       const body = demoteHeadings(markdown);
 
       if (meta.messageType === "user") {
         const tag = fit(
           [`${MARK.you} you`, pad(turnFor(meta.messageId, markdown)), clock(meta.timestamp)],
-          meta.availableWidth,
+          tagWidth,
         );
-        return `${codeLabel(tag)}\n\n${body}`;
+        // The whole tag is inline code; skip the generic inline-code button so
+        // the tag owns a single copy control for the message.
+        skipInlineCopy(tag);
+        return `${codeLabel(tag)} ${copy()}\n\n${body}`;
       }
 
       if (meta.messageType === "assistant-thinking") {
         const tag = fit(
           [`${MARK.thinking} thinking`, volume(markdown), readingTime(markdown)],
-          meta.availableWidth,
+          tagWidth,
         );
-        return `${label(tag)}\n\n${dimOn ? dimBody(body) : body}`;
+        return `${label(tag)}${copySuffix()}\n\n${dimOn ? dimBody(body) : body}`;
       }
 
       if (meta.messageType === "assistant") {
@@ -760,18 +773,18 @@ export default function piChat(pi: ExtensionAPI) {
               count(work.tools, "tool"),
               toolNames(work),
             ],
-            meta.availableWidth,
+            tagWidth,
           );
           // Dim only once the note is finished: re-indenting a streaming block
           // on every token would make the transcript jump.
           const quote = dimOn && !meta.isStreaming ? dimBody(body) : body;
-          return `${label(tag)}\n\n${quote}`;
+          return `${label(tag)}${copySuffix()}\n\n${quote}`;
         }
 
         if (meta.isStreaming) {
           const tag = fit(
             [`${MARK.agent} answer`, "working", readingTime(markdown)],
-            meta.availableWidth,
+            tagWidth,
           );
           return `${label(tag)}\n\n${body}`;
         }
@@ -781,31 +794,31 @@ export default function piChat(pi: ExtensionAPI) {
         // over. Two rules and a stamp are the only marks a transformer can make.
         const tag = fit(
           [`${MARK.agent} answer`, "done", volume(markdown), readingTime(markdown)],
-          meta.availableWidth,
+          tagWidth,
         );
         const closer = fit(
           [`${MARK.ok} turn ${pad(answerTurn(markdown))}`, turnClock(markdown)],
-          meta.availableWidth,
+          tagWidth,
         );
-        return `---\n\n${label(tag)}\n\n---\n\n${body}\n\n${codeLabel(closer)}`;
+        return `---\n\n${label(tag)} ${copy()}\n\n---\n\n${body}\n\n${codeLabel(closer)}`;
       }
 
       if (meta.messageType === "summary") {
         const tag = fit(
           [`${MARK.summary} ${summaryKind()}`, volume(markdown), readingTime(markdown)],
-          meta.availableWidth,
+          tagWidth,
         );
-        return `${label(tag)}\n\n${dimOn ? dimBody(body) : body}`;
+        return `${label(tag)}${copySuffix()}\n\n${dimOn ? dimBody(body) : body}`;
       }
 
       if (meta.messageType === "custom") {
         const tag = fit([customKind(), volume(markdown)], meta.availableWidth);
-        return `${label(tag)}\n\n${body}`;
+        return `${label(tag)}${copySuffix()}\n\n${body}`;
       }
 
       if (meta.messageType === "changelog") {
         const tag = fit([`${MARK.agent} what's new`, volume(markdown)], meta.availableWidth);
-        return `${label(tag)}\n\n${body}`;
+        return `${label(tag)}${copySuffix()}\n\n${body}`;
       }
 
       return body;

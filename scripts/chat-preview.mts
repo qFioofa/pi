@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 import { Markdown, Text, type Component, type MarkdownTheme } from "@earendil-works/pi-tui";
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { demoteHeadings, installHairlineFences } from "../src/agent/extensions/_shared/markdown.ts";
+import { installInlineCopyButtons, stripCopyMarkers } from "../src/agent/extensions/_shared/copy.ts";
 import piChat from "../src/agent/extensions/pi-chat/index.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -153,6 +154,7 @@ const stub = {
 
 piChat(stub as unknown as ExtensionAPI);
 installHairlineFences();
+installInlineCopyButtons();
 
 /* ------------------------------------------------------------------ checks */
 
@@ -226,7 +228,7 @@ const SUMMARY = [
 /* -------------------------------------------------------------------- render */
 
 function render(markdown: string, indent = 1): string[] {
-  return [...new Markdown(markdown, indent, 0, markdownTheme).render(WIDTH)];
+  return [...new Markdown(markdown, indent, 0, markdownTheme, undefined, { transform: (text) => text }).render(WIDTH)];
 }
 
 function transform(markdown: string, messageType: string, extra: Partial<TransformerContext> = {}): string {
@@ -252,7 +254,7 @@ function dim(text: string): string {
 
 function print(lines: string[]): void {
   for (const line of lines) {
-    process.stdout.write(`${keepAnsi ? line : line.replace(ANSI, "")}\n`);
+    process.stdout.write(`${stripCopyMarkers(keepAnsi ? line : line.replace(ANSI, ""))}\n`);
   }
 }
 

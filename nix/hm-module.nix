@@ -56,6 +56,7 @@ in
 
     home.file.".pi/agent/extensions/_shared" = { source = self + "/src/agent/extensions/_shared"; force = true; };
     home.file.".pi/agent/extensions/pi-chat" = { source = self + "/src/agent/extensions/pi-chat"; force = true; };
+    home.file.".pi/agent/extensions/pi-copy" = { source = self + "/src/agent/extensions/pi-copy"; force = true; };
     home.file.".pi/agent/extensions/pi-board" = { source = self + "/src/agent/extensions/pi-board"; force = true; };
     home.file.".pi/agent/extensions/pi-trim" = { source = self + "/src/agent/extensions/pi-trim"; force = true; };
     home.file.".pi/agent/extensions/pi-messages" = { source = self + "/src/agent/extensions/pi-messages"; force = true; };

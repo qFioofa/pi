@@ -29,12 +29,15 @@ src/
     │   ├── _shared/float.ts   # окно lazygit/nvim: бинарники, геометрия, tmux-argv
     │   ├── _shared/keys.ts    # ctrl+k/j → стрелки (в плавающем окне выключено)
     │   ├── _shared/ctx.ts     # бюджет 300k: compactAt, contextUsage, ctxTone, ctxShare, ctxMeter
-    │   ├── _shared/markdown.ts # fences → hairline, h3+ → h2 (рендер чата)
+    │   ├── _shared/markdown.ts # fences → hairline + кнопка копирования, h3+ → h2
+    │   ├── _shared/copy.ts    # элементы копирования, APC-маркеры кнопок ⧉, inline-кнопки
+    │   ├── _shared/selection.ts # выделение только в чате + маска overlay-элементов
     │   ├── _shared/palette.ts # сгенерирован theme-sync: OC для rail/chips/чата
     │   ├── pi-board/index.ts  # /quick, /mode, панели, plantuml
     │   ├── pi-messages/index.ts # /messages: мои промпты + финальные ответы
+    │   ├── pi-copy/index.ts # /copy-el, alt+y: копирование ``, кода, сообщения
     │   ├── pi-model/index.ts  # запоминает выбранную модель между сессиями
-    │   ├── pi-continue/index.ts # /continue, /cont без пересказа контекста
+    │   ├── pi-continue/index.ts # /continue, /cont, /clean: прерванный ход
     │   ├── pi-compact/index.ts  # auto-compact на 300k (или 60% окна), потолок сабагента
     │   ├── pi-name/index.ts   # автоимя сессии по первому промпту (best-fast)
     │   ├── pi-history/index.ts # /history: нативный пикер /resume
@@ -63,6 +66,7 @@ scripts/
 ├── lsp-sync.mjs               # встроенный каталог pi-lsp → src/agent/pi-lsp.json
 ├── skill-chip.mts             # инварианты skill-чипа (перехват /skill:)
 ├── compact-check.mts         # инварианты contextUsage и auto-compact (не абортит турн)
+├── copy-check.mts            # инварианты копирования: кнопки ⧉, чистое выделение, overlay-маска
 ├── chat-preview.mts           # рендер сэмпл-транскрипта без TTY (fences, карточка, тулы)
 ├── agents-preview.mts         # правая колонка agents: превью + инварианты (turns/ctx%/↻)
 ├── sandbox-check.mts          # инварианты границы записи (/tmp/pi)
@@ -93,6 +97,7 @@ docs/
 | `[` / `]` | переключить категорию в левой панели (когда редактор пуст) |
 | `enter` | открыть выбранную категорию; внутри — включить/отключить фичи |
 | `alt+g` | окно `/messages` (когда редактор пуст) |
+| `alt+y` | выбор элемента для копирования (``, код, сообщение) |
 | `j` / `k`, `↑` / `↓` | перемещение |
 | `space` / `enter` | включить или отключить (внутри палитры/категории) |
 | `f i w c d p t u` | перейти к группе which-key |
@@ -107,7 +112,7 @@ docs/
 
 Группы повторяют which-key из `qf/nvim`: `f` Find/Context, `i` AI/Agents,
 `w` Workspace/Web, `c` Code, `d` Diagnostics/MCP, `p` PlantUML, `t` Trim,
-`u` UI/Status. Прямые бинды: `alt+shift+f/u/w/a/q/l/m/p/t/s/g`.
+`u` UI/Status, `y` Yank/Copy. Прямые бинды: `alt+shift+f/u/w/a/q/l/m/p/t/s/g`.
 
 Vim-скролл чата (когда редактор пуст): `ctrl+e/y` — строка,
 `ctrl+d/u` — полстраницы, `ctrl+f/b` — страница, `gg`/`G` — верх/низ.
@@ -130,10 +135,14 @@ Vim-скролл чата (когда редактор пуст): `ctrl+e/y` —
 `вариант` + `user notes: …` (`w`/`s`/`c` — те же действия с клавиатуры).
 `/trim` и
 `/trim-status` управляют allowlist напрямую. `/board` открывает панель.
-`/continue` (алиас `/cont`, leader `i c`) продолжает текущую задачу без
-пересказа контекста: агенту уходит «continue from where you left off» с
-запретом повторять план; если агент ещё работает, сообщение встаёт в
-очередь (`followUp`), не обрывая ход.
+`/continue` (алиас `/cont`, leader `i c`) продолжает прерванный ход без
+нового пользовательского сообщения: сбойные и прерванные ответы
+(`error`/`aborted`) отбрасываются из контекста запроса, инструкция
+«continue from where you left off» передаётся через системный промпт на
+один ход, а после завершения хода сбойные записи фиксируются как
+`context_edit` с `replacement: null`. Если последний ответ уже завершён,
+команда ничего не отправляет; во время стрима просит дождаться конца.
+`/clean` выполняет ту же очистку контекста по команде и перестраивает чат.
 
 `/messages` (или `alt+g`) открывает окно истории в две панели: слева
 список сообщений текущей ветки (что написал я — `you`, что ответил агент
@@ -199,7 +208,7 @@ node scripts/sandbox-check.mts --trace  # каждый разобранный с
 | `f k` | панель KEYS (keymaps) | `/menu` |
 | `g m` | граф переходов режимов | `/graph` |
 | `i a` | вопрос с вариантами (вставляет `/ask `) | `/ask` |
-| `i c` | продолжить без пересказа контекста | `/continue` |
+| `i c` | продолжить прерванный ход без нового сообщения | `/continue` |
 | `i g` | subagents: статусы и детали | `/agent` |
 | `i m` | история: только ответы агента | `/messages agent` |
 | `i o` | оркестрация (вставляет `/orchestrate `) | `/orchestrate` |
@@ -214,6 +223,7 @@ node scripts/sandbox-check.mts --trace  # каждый разобранный с
 | `u c` | левая панель чата | `/chatbar` |
 | `u k` | панель KEYS | `/menu` |
 | `u l` | категории левой панели | `/categories` |
+| `y c` | выбор элемента для копирования (``, код, сообщение) | `/copy-el` |
 | `w g` | lazygit в плавающем окне | `/lazygit` |
 | `w e` | nvim в плавающем окне | `/nvim` |
 
@@ -317,6 +327,31 @@ mode-flow `[build] → [plan] → [read] → [strict]`, затем пункты 
 submit и мышь сохранены. Плавающие окна `/mode`, `/graph`, `/ask`,
 `/trim`, `/quick`, `/parallel` — в crimson-рамке, варианты ответов по
 центру, выбранный пункт — акцентом и bold (без фоновой плашки). Футер убран.
+
+### Выделение и копирование элементов (`pi-copy`)
+
+Выделение мышью в чате изолировано от UI: `_shared/selection.ts` патчит
+`TuiAltScreen` — не-capturing overlay (плавающий чип проекта) больше не
+делает драг выделением всего экрана, старт возможен только внутри
+основного scroll view чата, а `applySelection` маскирует прямоугольники
+видимых overlay-элементов, поэтому они не заливаются reverse-видео.
+Скопированный выделением текст очищается от служебных кнопок.
+
+Для точечного копирования у элементов есть кнопка `⧉` (нулевая APC-метка
+перед глифом хранит id исходника):
+
+| Элемент | Кнопка | Что копируется |
+|---|---|---|
+| `` `inline` `` | после каждого inline-кода в сообщении | ``inline`` без обёртки |
+| код-блок | в шапке `── lang ─── ⧉` | исходный код без рамки и отступа |
+| сообщение/блок | после тега `▌ you …`, `✦ answer …`, `⋮ work …` и т.п. | исходный markdown сообщения |
+
+Клик по `⧉` копирует чистый источник, автоматически выделяет элемент в
+чате и показывает `Copied!`. Тот же список доступен через `alt+y`
+(`/copy-el`, leader `y c`): первая строка (самое свежее сообщение)
+выделена автоматически, `j`/`k` — выбор, `tab` или `1`–`4` — фильтр
+все / message / code / inline, `enter` или клик по строке — копировать.
+Инварианты — `node scripts/copy-check.mts`.
 
 ### Настройки дисплея
 
@@ -702,6 +737,7 @@ Pi, который запущен в системе:
 
 ```bash
 node scripts/skill-chip.mts --rows   # чип: перехват /skill:, transform, ширина
+node scripts/copy-check.mts          # копирование: кнопки, чистое выделение, overlay-маска
 node scripts/sandbox-check.mts       # запись: 93 случая «пройдёт / упрётся в /tmp/pi»
 node scripts/float-check.mts         # окно: бинарники, геометрия, argv, кадр, контракт
 node scripts/float-check.mts --live --e2e  # + реальный tmux и реальный lazygit в окне

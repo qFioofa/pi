@@ -47,6 +47,7 @@ const fakePi = {
     commands[name] = options;
   },
   registerShortcut: () => {},
+  events: { emit: () => {} },
   getCommands: () => skills,
 };
 

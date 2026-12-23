@@ -15,20 +15,22 @@
  *                          `@earendil-works/pi-tui` to its own copy, so the
  *                          extension and core share the class being patched.
  *                          The patch keeps the theme's `codeBlockBorder` color
- *                          and fills exactly the content width.
+ *                          and fills exactly the content width. The opening
+ *                          frame also carries a copy button whose APC marker
+ *                          points at the block's source.
  *
  * The patch is the only way to change fence glyphs, so it is deliberately
  * narrow: it only rewrites lines whose visible text is a bare fence, returns
  * the original array when nothing matched, and is idempotent per process.
  */
-import { Markdown, visibleWidth } from "@earendil-works/pi-tui";
+import { Markdown, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { copyToken } from "./copy.ts";
 
-const ANSI = /\x1b\[[0-9;]*m/g;
 const INSTALLED = Symbol.for("qfioofa.chat.hairline-fences");
 
 /** Visible width of a string that may already carry ANSI styling. */
 function plainWidth(text: string): number {
-  return visibleWidth(text.replace(ANSI, ""));
+  return visibleWidth(stripTerminalSequences(text));
 }
 
 /**
@@ -68,8 +70,12 @@ export function demoteHeadings(markdown: string): string {
   return out.join("\n");
 }
 
+interface MarkdownThemeLike {
+  codeBlockBorder?: (text: string) => string;
+}
+
 interface MarkdownInternals {
-  theme?: { codeBlockBorder?: (text: string) => string };
+  theme?: MarkdownThemeLike;
 }
 
 /** Index in `line` of the visible character at `target`, skipping escapes. */
@@ -91,10 +97,19 @@ function rawIndexAt(line: string, target: number): number {
   return line.length;
 }
 
+function frameLine(line: string, indent: string, frame: string): string {
+  // Keep the escapes that opened the line (a panel background, the border
+  // foreground) and the reset that closed it, so the frame sits in the same
+  // tint as the fence it replaces.
+  const prefix = line.slice(0, rawIndexAt(line, indent.length));
+  const tail = /(?:\x1b\[[0-9;]*m)+$/.exec(line)?.[0] ?? "";
+  return `${prefix}${frame}\x1b[0m${tail}`;
+}
+
 /**
  * Draw code blocks as a labeled hairline frame instead of literal ``` fences:
  *
- *   ── ts ──────────────────────────────
+ *   ── ts ────────────────────────────── ⧉
  *     const answer = 42;
  *   ────────────────────────────────────
  *
@@ -113,28 +128,44 @@ export function installHairlineFences(): void {
     if (!this.theme?.codeBlockBorder || lines.length === 0) return lines;
 
     let changed = false;
-    const next = lines.map((line) => {
+    let inFence = false;
+    const next: string[] = [];
+
+    for (let index = 0; index < lines.length; index += 1) {
+      const line = lines[index] ?? "";
       // Only the visible text decides what a line is; the raw line keeps the
       // wrapper's escapes, so a hairline inside a tinted panel keeps its
       // background and foreground without re-deriving them here.
-      const visible = line.replace(ANSI, "");
+      const visible = stripTerminalSequences(line);
       const fence = /^( *)(`{3,}|~{3,})(.*?)( *)$/.exec(visible);
-      if (!fence) return line;
+      if (!fence) {
+        next.push(line);
+        continue;
+      }
       changed = true;
 
       const indent = fence[1] ?? "";
       const lang = (fence[3] ?? "").trim();
       const fill = Math.max(1, visible.length - indent.length);
-      const head = lang === "" ? "" : `── ${lang} `;
-      const frame = head + "─".repeat(Math.max(0, fill - plainWidth(head)));
 
-      // Keep the escapes that opened the line (a panel background, the border
-      // foreground) and the reset that closed it, so the frame sits in the same
-      // tint as the fence it replaces.
-      const prefix = line.slice(0, rawIndexAt(line, indent.length));
-      const tail = /(?:\x1b\[[0-9;]*m)+$/.exec(line)?.[0] ?? "";
-      return `${prefix}${frame}\x1b[0m${tail}`;
-    });
+      if (!inFence) {
+        inFence = true;
+        const button = copyToken("", "code");
+        const head = lang === "" ? "" : `── ${lang} `;
+        const suffix = ` ${button}`;
+        const suffixWidth = plainWidth(suffix);
+        const frame =
+          fill >= plainWidth(head) + suffixWidth + 1
+            ? `${head}${"─".repeat(fill - plainWidth(head) - suffixWidth)}${suffix}`
+            : `${head}${"─".repeat(Math.max(0, fill - plainWidth(head)))}`;
+        next.push(frameLine(line, indent, frame));
+        continue;
+      }
+
+      inFence = false;
+      const frame = "─".repeat(fill);
+      next.push(frameLine(line, indent, frame));
+    }
 
     return changed ? next : lines;
   };

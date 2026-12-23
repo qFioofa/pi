@@ -25,6 +25,7 @@ const GROUP_LABELS: Record<string, string> = {
   t: "Toggle",
   u: "UI / Panels",
   w: "Workspace / Web",
+  y: "Yank / Copy",
 };
 
 export function leaderGroupLabel(prefix: string): string {

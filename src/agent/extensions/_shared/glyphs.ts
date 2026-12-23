@@ -60,6 +60,7 @@ export const G = {
   cost: glyph("◇"),
   cog: glyph("✦"),
   skill: glyph("⌁"),
+  copy: glyph("⧉") || glyph("⎘"),
   branch: glyph("↪"),
   msgs: glyph("▸"),
   you: glyph("→"),
